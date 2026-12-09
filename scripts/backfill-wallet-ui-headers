@@ -12,14 +12,14 @@ set -eEuo pipefail
 #
 # This sets the headers of a wallet release's own asset config (its "**/*" rule, by default
 # from the newest stable release) on /v<version>/index.html of every versioned UI that is
-# served without a Content-Security-Policy. It changes headers only, never content, through
-# the asset canister's set_asset_properties. A page with an inline script is skipped,
-# because the config's CSP would block it.
+# served without a Content-Security-Policy. It changes headers only, never content or any
+# other property, through the asset canister's set_asset_properties. A page with an inline
+# script is skipped, because the config's CSP would block it.
 #
 # The signing key can be a pem file (--pem) or read straight from 1Password
 # (--op op://Vault/Item/field). It is the same deploy identity scripts/deploy-app uses.
 #
-# Needs: gh, jq, curl, shasum, tar, perl, dfx (and op for --op).
+# Needs: jq, curl, perl, dfx (and op for --op). Without --revert also gh, shasum and tar.
 
 REPO="dfinity/orbit"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,12 +46,14 @@ Other:
   --tag <tag>           Wallet release whose asset config supplies the headers.
                         Default: the newest stable wallet release.
   --revert              Remove the headers again from --versions (requires --versions).
+                        Needs neither GitHub nor a release.
   --dry-run             Show what would change; load no key and change nothing.
   --yes                 Skip the confirmation prompt.
 
 Examples:
   $0 --env playground --dry-run
   $0 --env production --op "op://Orbit Mgmt/<item>/production.sk.pem"
+  $0 --env production --op "<ref>" --revert --versions "0.8.1"
 EOF
 }
 
@@ -77,7 +79,10 @@ done
 [[ -z "$PEM" || -z "$OP_REF" ]] || die "pass only one of --pem / --op"
 [[ -z "$PEM" || -f "$PEM" ]] || die "pem file not found: $PEM"
 [[ -z "$REVERT" || -n "$VERSIONS" ]] || die "--revert needs --versions"
-for c in gh jq curl shasum tar perl; do command -v "$c" >/dev/null || die "$c not found"; done
+# Resolve the pem before the cd below, so a path relative to the caller keeps working.
+[[ -z "$PEM" ]] || PEM="$(cd "$(dirname "$PEM")" && pwd)/$(basename "$PEM")"
+needed=(jq curl perl); [[ -n "$REVERT" ]] || needed+=(gh shasum tar)
+for c in "${needed[@]}"; do command -v "$c" >/dev/null || die "$c not found"; done
 [[ -n "$DRY" ]] || command -v dfx >/dev/null || die "dfx not found"
 cd "$ROOT"
 
@@ -85,30 +90,51 @@ SITE="${SITES[$ENV]}"
 CANISTER="$(jq -r ".app_wallet.${ENV} // empty" canister_ids.json)"
 [[ -n "$CANISTER" ]] || die "no canister id for app_wallet.${ENV} in canister_ids.json"
 
-# Scratch space for the release download and, later, the key and an isolated dfx home.
+# Scratch space for downloads, probes and, later, the key and an isolated dfx home.
 TMP="$(mktemp -d)"; chmod 700 "$TMP"
 cleanup() { rm -rf "$TMP"; return 0; }
 trap cleanup EXIT
 
-has_csp() { curl -s -D - -o /dev/null -m 30 "$1" | grep -qi '^content-security-policy:'; }
+# Fetch /v<version>/index.html and classify it. Prints one of:
+#   present-csp | present-none   the versioned page is served, with or without a CSP
+#   missing                      not on the canister
+# and fails on anything it cannot classify, so a transient error never reads as "no CSP".
+# A missing page cannot be told apart by status: production answers 200 with the root page
+# as a fallback, playground 503 because that fallback fails certification. A real versioned
+# page links its own /v<version>/ path, which the fallback never does.
+probe() {
+  local v="$1" code
+  code="$(curl -sS -m 30 -D "$TMP/headers" -o "$TMP/body" -w '%{http_code}' "$SITE/v$v/index.html")" \
+    || { echo "request to $SITE/v$v/index.html failed" >&2; return 1; }
+  if [[ "$code" == "200" ]] && grep -qF "/v$v/" "$TMP/body"; then
+    if grep -qi '^content-security-policy:' "$TMP/headers"; then echo present-csp; else echo present-none; fi
+  elif [[ "$code" == "200" || "$code" == "404" ]] \
+    || { [[ "$code" == "503" ]] && grep -q 'backend_response_verification' "$TMP/body"; }; then
+    echo missing
+  else
+    echo "unexpected HTTP $code for $SITE/v$v/index.html" >&2; return 1
+  fi
+}
 
 # 1. The headers to set: the "**/*" rule of a release's own .ic-assets.json. The release
 #    artifact is verified against the checksum published beside it, as deploy-app does.
-if [[ -z "$TAG" ]]; then
-  TAG="$(gh api "repos/$REPO/releases?per_page=100" \
-    --jq '.[] | select(.prerelease == false and .draft == false) | .tag_name' \
-    | grep -E "^${TAG_PREFIX}[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -1)"
-  [[ -n "$TAG" ]] || die "could not resolve the latest stable ${TAG_PREFIX} release"
-fi
-
-HEADERS_CANDID="" RAW_ACCESS=""
+#    A revert needs none of this, so it works even while GitHub is unreachable.
+HEADERS_CANDID=""
 if [[ -z "$REVERT" ]]; then
-  ASSETS="$(gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets')"
+  if [[ -z "$TAG" ]]; then
+    tags="$(gh api "repos/$REPO/releases?per_page=100" \
+      --jq '.[] | select(.prerelease == false and .draft == false) | .tag_name')" \
+      || die "could not list the releases of $REPO"
+    TAG="$(grep -E "^${TAG_PREFIX}[0-9]+\.[0-9]+\.[0-9]+$" <<<"$tags" | sort -V | tail -1 || true)"
+    [[ -n "$TAG" ]] || die "could not resolve the latest stable ${TAG_PREFIX} release"
+  fi
+  ASSETS="$(gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets')" || die "could not read release $TAG"
   url_of() { jq -r --arg n "$1" '.[] | select(.name == $n) | .browser_download_url' <<<"$ASSETS"; }
   curl -sSfL -m 300 -o "$TMP/wallet.tar" "$(url_of wallet-dapp.tar.gz)" || die "could not download the $TAG artifact"
-  expected="$(curl -sSfL -m 60 "$(url_of wallet-dapp.tar.gz.sha256)" | tr -d '[:space:]')"
+  expected="$(curl -sSfL -m 60 "$(url_of wallet-dapp.tar.gz.sha256)" | tr -d '[:space:]')" \
+    || die "could not download the $TAG checksum"
   actual="$(shasum -a 256 "$TMP/wallet.tar" | awk '{ print $1 }')"
-  [[ "$expected" == "$actual" ]] || die "checksum mismatch for the $TAG artifact"
+  [[ -n "$expected" && "$expected" == "$actual" ]] || die "checksum mismatch for the $TAG artifact"
 
   # The artifact is a plain tar despite its .tar.gz name; tar detects the format.
   CONFIG="$(tar -xOf "$TMP/wallet.tar" ./.ic-assets.json 2>/dev/null || tar -xOf "$TMP/wallet.tar" .ic-assets.json 2>/dev/null)" \
@@ -119,28 +145,31 @@ if [[ -z "$REVERT" ]]; then
     || die "$TAG's \"**/*\" rule does not set Content-Security-Policy and X-Frame-Options"
   # Candid for vec record { text; text }. JSON string escapes are valid Candid text escapes.
   HEADERS_CANDID="vec { $(jq -r '[.headers | to_entries[] | "record { \(.key | @json); \(.value | @json) }"] | join("; ")' <<<"$RULE") }"
-  RAW_ACCESS="$(jq -r 'if has("allow_raw_access") then .allow_raw_access | tostring else "" end' <<<"$RULE")"
 fi
 
 # 2. Which versions. By default, every versioned UI listed in the deployed compat.json that
-#    is served but has no CSP. Versions that already have one keep their own policy.
+#    is served without a CSP. Versions that already have one keep their own policy.
 if [[ -z "$VERSIONS" ]]; then
-  for v in $(curl -sSf -m 30 "$SITE/compat.json" | jq -r '[.api.compatibility[].ui[]] | unique | .[]' | sort -V); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' -m 20 "$SITE/v$v/index.html")"
-    [[ "$code" == "200" ]] || continue
-    has_csp "$SITE/v$v/" || VERSIONS="$VERSIONS $v"
-  done
+  compat="$(curl -sSf -m 30 "$SITE/compat.json")" || die "could not fetch $SITE/compat.json"
+  listed="$(jq -r '[.api.compatibility[].ui[]] | unique | .[]' <<<"$compat")" || die "could not read $SITE/compat.json"
+  [[ -n "$listed" ]] || die "$SITE/compat.json lists no UI versions"
+  while read -r v; do
+    state="$(probe "$v")" || die "could not check v$v; nothing was changed"
+    [[ "$state" != present-none ]] || VERSIONS="$VERSIONS $v"
+  done < <(sort -V <<<"$listed")
   VERSIONS="${VERSIONS# }"
+  [[ -n "$VERSIONS" ]] || { echo "Every versioned UI on $SITE already has a Content-Security-Policy. Nothing to do."; exit 0; }
 fi
-[[ -n "$VERSIONS" ]] || { echo "Every versioned UI on $SITE already has a Content-Security-Policy. Nothing to do."; exit 0; }
 
-# 3. A page with an inline script would be broken by the config's CSP, which only allows
-#    the inline scripts of the release it came from. Skip such a page rather than break it.
+# 3. Check each target is a real versioned page. A page with an inline script would be
+#    broken by the config's CSP, which only allows the inline scripts of the release it came
+#    from, so skip it rather than break it.
 TARGETS=()
 for v in $VERSIONS; do
-  page="$(curl -sSf -m 30 "$SITE/v$v/index.html")" || die "v$v/index.html is not served on $SITE"
+  state="$(probe "$v")" || die "could not check v$v; nothing was changed"
+  [[ "$state" != missing ]] || die "v$v is not on the canister at $SITE"
   # perl rather than grep -P, which the BSD grep on macOS lacks.
-  if [[ -z "$REVERT" ]] && perl -0ne 'exit(/<script(?![^>]*\bsrc=)[^>]*>\s*\S/i ? 0 : 1)' <<<"$page"; then
+  if [[ -z "$REVERT" ]] && perl -0ne 'exit(/<script(?![^>]*\bsrc=)[^>]*>\s*\S/i ? 0 : 1)' "$TMP/body"; then
     echo "skipping v$v: its index.html has an inline script the CSP would block" >&2
     continue
   fi
@@ -161,14 +190,17 @@ echo "  pages      : $(printf '/v%s/index.html ' "${TARGETS[@]}")"
 echo "  key        : ${PEM:-${OP_REF:-<none, dry run>}}"
 echo "-------------------------------------------------------------"
 
+# Headers only. Every other property stays as it is (null leaves it unchanged), so a
+# --revert, which clears the headers, fully undoes a forward run.
 if [[ -n "$REVERT" ]]; then
-  PROPS="headers = opt null; max_age = null; allow_raw_access = null; is_aliased = null"
+  HEADERS_FIELD="opt null"
 else
-  RAW_FIELD="allow_raw_access = null"
-  [[ -z "$RAW_ACCESS" ]] || RAW_FIELD="allow_raw_access = opt opt $RAW_ACCESS"
-  PROPS="headers = opt opt $HEADERS_CANDID; max_age = null; $RAW_FIELD; is_aliased = null"
+  HEADERS_FIELD="opt opt $HEADERS_CANDID"
 fi
-arg_for() { printf '(record { key = "/v%s/index.html"; %s })' "$1" "$PROPS"; }
+arg_for() {
+  printf '(record { key = "/v%s/index.html"; headers = %s; max_age = null; allow_raw_access = null; is_aliased = null })' \
+    "$1" "$HEADERS_FIELD"
+}
 
 if [[ -n "$DRY" ]]; then
   echo "dry run: would call set_asset_properties on $CANISTER with:"
@@ -202,9 +234,13 @@ for v in "${TARGETS[@]}"; do
   dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" set_asset_properties "$(arg_for "$v")" >/dev/null
 done
 
-echo "==> served headers now (the gateway may cache a response for a short while):"
+echo "==> served now (the gateway may cache a response for a short while):"
 for v in "${TARGETS[@]}"; do
-  if has_csp "$SITE/v$v/"; then state="Content-Security-Policy present"; else state="no Content-Security-Policy"; fi
+  state="$(probe "$v" 2>&1)" || state="could not check: $state"
+  case "$state" in
+    present-csp) state="Content-Security-Policy present" ;;
+    present-none) state="no Content-Security-Policy" ;;
+  esac
   echo "  $SITE/v$v/  $state"
 done
 echo "done."
