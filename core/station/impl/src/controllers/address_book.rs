@@ -79,7 +79,9 @@ impl AddressBookController {
         let ctx = call_context();
         let paginate = input_dto.paginate.clone();
         let input: ListAddressBookEntriesInput = input_dto.into();
-        let result = self.address_book_service.search_entries(input, paginate)?;
+        let result = self
+            .address_book_service
+            .search_entries(input, paginate, &ctx)?;
 
         let mut privileges = Vec::new();
         for entry in &result.items {
