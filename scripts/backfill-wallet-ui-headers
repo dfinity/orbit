@@ -52,7 +52,8 @@ Other:
   --tag <tag>           Wallet release whose asset config supplies the headers.
                         Default: the newest stable wallet release.
   --revert              Remove the headers again from --versions (requires --versions).
-                        Needs neither GitHub nor a release.
+                        Only pages this script set are touched: they carry an
+                        X-Orbit-Headers-Backfilled header. Needs neither GitHub nor a release.
   --dry-run             Show what would change; load no key and change nothing.
   --yes                 Skip the confirmation prompt.
 
@@ -150,7 +151,10 @@ if [[ -z "$REVERT" ]]; then
   jq -e '.headers["Content-Security-Policy"] and .headers["X-Frame-Options"]' <<<"$RULE" >/dev/null \
     || die "$TAG's \"**/*\" rule does not set Content-Security-Policy and X-Frame-Options"
   # Candid for vec record { text; text }. JSON string escapes are valid Candid text escapes.
-  HEADERS_CANDID="vec { $(jq -r '[.headers | to_entries[] | "record { \(.key | @json); \(.value | @json) }"] | join("; ")' <<<"$RULE") }"
+  # The marker header records that this script set the page's headers, and from which
+  # release. --revert only clears pages that carry it, never a page's shipped policy.
+  HEADERS_CANDID="vec { $(jq -r --arg tag "$TAG" \
+    '[(.headers + {"X-Orbit-Headers-Backfilled": $tag}) | to_entries[] | "record { \(.key | @json); \(.value | @json) }"] | join("; ")' <<<"$RULE") }"
 fi
 
 # 2. Which versions. By default, every versioned UI listed in the deployed compat.json that
@@ -178,6 +182,12 @@ for v in $VERSIONS; do
   # than restore it, leaving the page frameable.
   if [[ -z "$REVERT" && "$state" == present-csp ]]; then
     echo "skipping v$v: it already has a Content-Security-Policy, left as it is" >&2
+    continue
+  fi
+  # Revert only what this script set: a page without the marker keeps its headers, so a
+  # mistyped --versions can never strip a page's shipped policy.
+  if [[ -n "$REVERT" ]] && ! grep -qi '^x-orbit-headers-backfilled:' "$TMP/headers"; then
+    echo "skipping v$v: its headers were not set by this script, left as they are" >&2
     continue
   fi
   # perl rather than grep -P, which the BSD grep on macOS lacks.
