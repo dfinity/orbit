@@ -625,6 +625,39 @@ pub struct ExternalCanisterRequestPoliciesUpdateInput {
     pub calls: Option<ExternalCanisterChangeCallRequestPoliciesInput>,
 }
 
+impl ExternalCanisterRequestPoliciesUpdateInput {
+    /// Returns every rule that the update sets, for both `Change` and `Call` policies.
+    pub fn rules(&self) -> Vec<&RequestPolicyRule> {
+        let change_rules = self.change.iter().flatten().map(|policy| &policy.rule);
+        let call_rules: Vec<&RequestPolicyRule> = match &self.calls {
+            None | Some(ExternalCanisterChangeCallRequestPoliciesInput::RemoveByPolicyIds(_)) => {
+                Vec::new()
+            }
+            Some(ExternalCanisterChangeCallRequestPoliciesInput::ReplaceAllBy(policies)) => {
+                policies.iter().map(|policy| &policy.rule).collect()
+            }
+            Some(
+                ExternalCanisterChangeCallRequestPoliciesInput::OverrideSpecifiedByExecutionMethods(
+                    entries,
+                ),
+            ) => entries
+                .iter()
+                .flat_map(|entry| entry.policies.iter().map(|policy| &policy.rule))
+                .collect(),
+            Some(
+                ExternalCanisterChangeCallRequestPoliciesInput::OverrideSpecifiedByExecutionValidationMethodPairs(
+                    entries,
+                ),
+            ) => entries
+                .iter()
+                .flat_map(|entry| entry.policies.iter().map(|policy| &policy.rule))
+                .collect(),
+        };
+
+        change_rules.chain(call_rules).collect()
+    }
+}
+
 #[storable]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ExternalCanisterCallRequestPoliciesMethodPairInput {
@@ -1194,6 +1227,10 @@ impl ModelValidator<ValidationError> for RequestOperation {
                     if let Some(updated_request_policies) = &settings.request_policies {
                         ContextualModel::new(updated_request_policies.clone(), canister_id)
                             .validate()?;
+
+                        for policy_rule in updated_request_policies.rules() {
+                            policy_rule.validate()?;
+                        }
                     }
                 }
             }
