@@ -27,11 +27,12 @@ import { Asset, EditAssetOperation, Request } from '~/generated/station/station.
 import RequestOperationListRow from '../RequestOperationListRow.vue';
 import AssetForm from '~/components/assets/AssetForm.vue';
 import { useStationStore } from '~/stores/station.store';
-import { unreachable, variantIs } from '~/utils/helper.utils';
+import { variantIs } from '~/utils/helper.utils';
 import { VProgressCircular } from 'vuetify/components';
 import { useI18n } from 'vue-i18n';
 import { useAppStore } from '~/stores/app.store';
 import { getErrorMessage } from '~/utils/error.utils';
+import { applyMetadataChange } from '~/utils/metadata.utils';
 
 const i18n = useI18n();
 
@@ -87,29 +88,9 @@ const fetchDetails = async () => {
       entry.blockchain = props.operation.input.blockchain[0];
     }
 
-    if (props.operation.input.change_metadata?.[0]) {
-      const changeMetadata = props.operation.input.change_metadata[0];
-      if (variantIs(changeMetadata, 'ReplaceAllBy')) {
-        entry.metadata = changeMetadata.ReplaceAllBy;
-      } else if (variantIs(changeMetadata, 'OverrideSpecifiedBy')) {
-        changeMetadata.OverrideSpecifiedBy.forEach(metadata => {
-          const existingValue = entry.metadata!.find(m => m.key === metadata.key);
-          if (existingValue) {
-            existingValue.value = metadata.value;
-          } else {
-            entry.metadata!.push(metadata);
-          }
-        });
-      } else if (variantIs(changeMetadata, 'RemoveKeys')) {
-        changeMetadata.RemoveKeys.forEach(metadata => {
-          const existingValueIndex = entry.metadata!.findIndex(m => m.key === metadata);
-          if (existingValueIndex !== -1) {
-            entry.metadata!.splice(existingValueIndex, 1);
-          }
-        });
-      } else {
-        return unreachable(changeMetadata);
-      }
+    const changeMetadata = props.operation.input.change_metadata?.[0];
+    if (changeMetadata) {
+      entry.metadata = applyMetadataChange(response.asset.metadata, changeMetadata);
     }
 
     if (props.operation.input.symbol && props.operation.input.symbol.length > 0) {
