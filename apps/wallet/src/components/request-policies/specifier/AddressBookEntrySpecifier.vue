@@ -93,15 +93,29 @@ watch(
   isIds,
   async () => {
     if (isIds.value) {
-      const list = variantIs(model.value, 'Ids') ? model.value['Ids'] : [];
-      const allEntries = [];
+      const ids = variantIs(model.value, 'Ids') ? [...model.value['Ids']] : [];
+      const list = [...ids];
+      const allEntries: AddressBookEntry[] = [];
       while (list.length > 0) {
         const entries = await stationService.listAddressBook({
           ids: list.splice(0, 100),
         });
         allEntries.push(...entries.address_book_entries);
       }
-      loadedEntries.value = allEntries;
+      // entries the caller cannot read are kept by id
+      loadedEntries.value = ids.map(
+        id =>
+          allEntries.find(entry => entry.id === id) ?? {
+            id,
+            address_owner: id,
+            address: '',
+            address_format: '',
+            blockchain: '',
+            labels: [],
+            metadata: [],
+            last_modification_timestamp: '',
+          },
+      );
     }
   },
   {
