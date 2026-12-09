@@ -1,12 +1,16 @@
 use crate::setup::{setup_new_env, WALLET_ADMIN_USER};
 use crate::utils::{
-    bump_time_to_avoid_ratelimit, execute_request, get_request, submit_request, user_test_id,
+    add_user, bump_time_to_avoid_ratelimit, execute_request, get_request, submit_request,
+    submit_request_approval, user_test_id, ADMIN_GROUP_ID,
 };
 use crate::TestEnv;
+use orbit_essentials::api::ApiResult;
+use pocket_ic::update_candid_as;
 use station_api::{
     AddUserOperationInput, EditPermissionOperationInput, EditUserOperationInput,
-    RequestOperationDTO, RequestOperationInput, RequestStatusDTO, SystemResourceActionDTO,
-    SystemUpgradeOperationInput, SystemUpgradeTargetDTO,
+    RequestApprovalStatusDTO, RequestOperationDTO, RequestOperationInput, RequestResourceActionDTO,
+    RequestStatusDTO, ResourceIdDTO, SubmitRequestApprovalInput, SubmitRequestApprovalResponse,
+    SystemResourceActionDTO, SystemUpgradeOperationInput, SystemUpgradeTargetDTO, UserStatusDTO,
 };
 
 #[test]
@@ -147,4 +151,108 @@ fn cancel_pending_requests() {
             _ => panic!("Unexpected request status: {:?}", new_request_dto.status),
         };
     }
+}
+
+#[test]
+fn inactive_user_cannot_submit_request_approval() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    // allow anyone to create system upgrade requests and to read every request
+    for (resource, auth_scope) in [
+        (
+            station_api::ResourceDTO::System(SystemResourceActionDTO::Upgrade),
+            station_api::AuthScopeDTO::Authenticated,
+        ),
+        (
+            station_api::ResourceDTO::Request(RequestResourceActionDTO::Read(ResourceIdDTO::Any)),
+            station_api::AuthScopeDTO::Public,
+        ),
+    ] {
+        let edit_permission = RequestOperationInput::EditPermission(EditPermissionOperationInput {
+            resource,
+            auth_scope: Some(auth_scope),
+            user_groups: None,
+            users: None,
+        });
+        execute_request(
+            &env,
+            WALLET_ADMIN_USER,
+            canister_ids.station,
+            edit_permission,
+        )
+        .unwrap();
+    }
+
+    let requester = user_test_id(0);
+    add_user(&env, requester, vec![], canister_ids.station);
+    let approver = user_test_id(1);
+    let approver_dto = add_user(
+        &env,
+        approver,
+        vec![ADMIN_GROUP_ID.hyphenated().to_string()],
+        canister_ids.station,
+    );
+
+    let station_upgrade = RequestOperationInput::SystemUpgrade(SystemUpgradeOperationInput {
+        target: SystemUpgradeTargetDTO::UpgradeStation,
+        module: vec![],
+        module_extra_chunks: None,
+        arg: None,
+        take_backup_snapshot: None,
+    });
+    let first_request = submit_request(
+        &env,
+        requester,
+        canister_ids.station,
+        station_upgrade.clone(),
+    );
+    bump_time_to_avoid_ratelimit(&env);
+    let second_request = submit_request(&env, requester, canister_ids.station, station_upgrade);
+
+    // an active admin can submit an approval decision
+    submit_request_approval(
+        &env,
+        approver,
+        canister_ids.station,
+        first_request,
+        RequestApprovalStatusDTO::Rejected,
+    );
+
+    let edit_user = RequestOperationInput::EditUser(EditUserOperationInput {
+        id: approver_dto.id.clone(),
+        name: None,
+        identities: None,
+        groups: None,
+        status: Some(UserStatusDTO::Inactive),
+        cancel_pending_requests: None,
+    });
+    execute_request(&env, WALLET_ADMIN_USER, canister_ids.station, edit_user).unwrap();
+
+    // the same admin, now inactive, cannot submit an approval decision
+    let submit_request_approval_input = SubmitRequestApprovalInput {
+        request_id: second_request.id.clone(),
+        decision: RequestApprovalStatusDTO::Rejected,
+        reason: None,
+    };
+    let res: (ApiResult<SubmitRequestApprovalResponse>,) = update_candid_as(
+        &env,
+        canister_ids.station,
+        approver,
+        "submit_request_approval",
+        (submit_request_approval_input,),
+    )
+    .unwrap();
+    assert_eq!(res.0.unwrap_err().code, "APPROVAL_NOT_ALLOWED");
+
+    let second_request = get_request(&env, requester, canister_ids.station, second_request);
+    assert!(second_request
+        .approvals
+        .iter()
+        .all(|approval| approval.approver_id != approver_dto.id));
+    match second_request.status {
+        RequestStatusDTO::Created => (),
+        _ => panic!("Unexpected request status: {:?}", second_request.status),
+    };
 }

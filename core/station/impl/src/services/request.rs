@@ -468,7 +468,7 @@ impl RequestService {
         let request_id = HelperMapper::to_uuid(input.request_id)?;
         let mut request = self.get_request(request_id.as_bytes())?;
 
-        if !request.can_approve(&approver.id) {
+        if !approver.is_active() || !request.can_approve(&approver.id) {
             Err(RequestError::ApprovalNotAllowed)?
         }
 
