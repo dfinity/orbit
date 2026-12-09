@@ -1621,23 +1621,30 @@ fn restore_requires_snapshot_of_target_canister() {
     let target_canister_id = deploy_test_canister(&env, canister_ids.station);
     let other_canister_id = deploy_test_canister(&env, canister_ids.station);
 
-    let snapshot_canister_operation =
-        RequestOperationInput::SnapshotExternalCanister(SnapshotExternalCanisterOperationInput {
-            canister_id: other_canister_id,
-            replace_snapshot: None,
-            force: false,
-        });
-    let request = execute_request(
-        &env,
-        WALLET_ADMIN_USER,
-        canister_ids.station,
-        snapshot_canister_operation,
-    )
-    .unwrap();
-    let other_snapshot_id = match request.operation {
-        RequestOperationDTO::SnapshotExternalCanister(op) => op.snapshot_id.unwrap(),
-        _ => panic!("Unexpected request operation: {:?}", request.operation),
+    let take_snapshot = |canister_id: Principal| -> String {
+        let snapshot_canister_operation = RequestOperationInput::SnapshotExternalCanister(
+            SnapshotExternalCanisterOperationInput {
+                canister_id,
+                replace_snapshot: None,
+                force: false,
+            },
+        );
+        let request = execute_request(
+            &env,
+            WALLET_ADMIN_USER,
+            canister_ids.station,
+            snapshot_canister_operation,
+        )
+        .unwrap();
+        match request.operation {
+            RequestOperationDTO::SnapshotExternalCanister(op) => op.snapshot_id.unwrap(),
+            _ => panic!("Unexpected request operation: {:?}", request.operation),
+        }
     };
+
+    // the target has a snapshot of its own, so its snapshot list is not empty
+    let target_snapshot_id = take_snapshot(target_canister_id);
+    let other_snapshot_id = take_snapshot(other_canister_id);
 
     let target_module_hash =
         canister_status(&env, Some(canister_ids.station), target_canister_id).module_hash;
@@ -1678,6 +1685,13 @@ fn restore_requires_snapshot_of_target_canister() {
         .map(|snapshot| hex::encode(snapshot.id))
         .collect();
     assert_eq!(other_snapshots, vec![other_snapshot_id]);
+    let target_snapshots: Vec<_> = env
+        .list_canister_snapshots(target_canister_id, Some(canister_ids.station))
+        .unwrap()
+        .into_iter()
+        .map(|snapshot| hex::encode(snapshot.id))
+        .collect();
+    assert_eq!(target_snapshots, vec![target_snapshot_id]);
 }
 
 #[test]
@@ -1688,23 +1702,30 @@ fn restore_checks_snapshot_of_target_canister_at_execution() {
 
     let target_canister_id = deploy_test_canister(&env, canister_ids.station);
 
-    let snapshot_canister_operation =
-        RequestOperationInput::SnapshotExternalCanister(SnapshotExternalCanisterOperationInput {
-            canister_id: target_canister_id,
-            replace_snapshot: None,
-            force: false,
-        });
-    let request = execute_request(
-        &env,
-        WALLET_ADMIN_USER,
-        canister_ids.station,
-        snapshot_canister_operation,
-    )
-    .unwrap();
-    let snapshot_id = match request.operation {
-        RequestOperationDTO::SnapshotExternalCanister(op) => op.snapshot_id.unwrap(),
-        _ => panic!("Unexpected request operation: {:?}", request.operation),
+    let take_snapshot = || -> String {
+        let snapshot_canister_operation = RequestOperationInput::SnapshotExternalCanister(
+            SnapshotExternalCanisterOperationInput {
+                canister_id: target_canister_id,
+                replace_snapshot: None,
+                force: false,
+            },
+        );
+        let request = execute_request(
+            &env,
+            WALLET_ADMIN_USER,
+            canister_ids.station,
+            snapshot_canister_operation,
+        )
+        .unwrap();
+        match request.operation {
+            RequestOperationDTO::SnapshotExternalCanister(op) => op.snapshot_id.unwrap(),
+            _ => panic!("Unexpected request operation: {:?}", request.operation),
+        }
     };
+
+    // the target keeps another snapshot, so its snapshot list is not empty at execution
+    let kept_snapshot_id = take_snapshot();
+    let snapshot_id = take_snapshot();
 
     // the restore is created while the snapshot exists and runs after it is pruned
     let restore_canister_operation =
@@ -1761,6 +1782,13 @@ fn restore_checks_snapshot_of_target_canister_at_execution() {
 
     let status = canister_status(&env, Some(canister_ids.station), target_canister_id);
     assert!(matches!(status.status, CanisterStatusType::Running));
+    let target_snapshots: Vec<_> = env
+        .list_canister_snapshots(target_canister_id, Some(canister_ids.station))
+        .unwrap()
+        .into_iter()
+        .map(|snapshot| hex::encode(snapshot.id))
+        .collect();
+    assert_eq!(target_snapshots, vec![kept_snapshot_id]);
 }
 
 #[test]
