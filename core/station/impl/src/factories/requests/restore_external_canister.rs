@@ -1,8 +1,11 @@
 use super::{Create, Execute, RequestExecuteStage};
 use crate::{
     errors::{RequestError, RequestExecuteError},
-    models::{Request, RequestOperation, RestoreExternalCanisterOperation},
-    services::ChangeCanisterService,
+    models::{
+        Request, RequestOperation, RestoreExternalCanisterOperation,
+        RestoreExternalCanisterOperationInput as RestoreExternalCanisterOperationInputModel,
+    },
+    services::{ChangeCanisterService, CHANGE_CANISTER_SERVICE},
 };
 use async_trait::async_trait;
 use orbit_essentials::types::UUID;
@@ -20,12 +23,21 @@ impl Create<RestoreExternalCanisterOperationInput> for RestoreExternalCanisterRe
         input: CreateRequestInput,
         operation_input: RestoreExternalCanisterOperationInput,
     ) -> Result<Request, RequestError> {
+        let operation_input: RestoreExternalCanisterOperationInputModel = operation_input.into();
+
+        CHANGE_CANISTER_SERVICE
+            .ensure_snapshot_of_canister(operation_input.canister_id, &operation_input.snapshot_id)
+            .await
+            .map_err(|err| RequestError::ValidationError {
+                info: err.to_string(),
+            })?;
+
         let request = Request::from_request_creation_input(
             request_id,
             requested_by_user,
             input,
             RequestOperation::RestoreExternalCanister(RestoreExternalCanisterOperation {
-                input: operation_input.into(),
+                input: operation_input,
             }),
             "Restore canister".to_string(),
         );

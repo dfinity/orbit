@@ -1612,6 +1612,74 @@ fn prune_external_canister_state_test() {
 }
 
 #[test]
+fn restore_requires_snapshot_of_target_canister() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let target_canister_id = deploy_test_canister(&env, canister_ids.station);
+    let other_canister_id = deploy_test_canister(&env, canister_ids.station);
+
+    let snapshot_canister_operation =
+        RequestOperationInput::SnapshotExternalCanister(SnapshotExternalCanisterOperationInput {
+            canister_id: other_canister_id,
+            replace_snapshot: None,
+            force: false,
+        });
+    let request = execute_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        snapshot_canister_operation,
+    )
+    .unwrap();
+    let other_snapshot_id = match request.operation {
+        RequestOperationDTO::SnapshotExternalCanister(op) => op.snapshot_id.unwrap(),
+        _ => panic!("Unexpected request operation: {:?}", request.operation),
+    };
+
+    let target_module_hash =
+        canister_status(&env, Some(canister_ids.station), target_canister_id).module_hash;
+
+    let expected_info = format!(
+        "The canister change failed due to snapshot {other_snapshot_id} is not a snapshot of canister {target_canister_id}"
+    );
+
+    let restore_canister_operation =
+        RequestOperationInput::RestoreExternalCanister(RestoreExternalCanisterOperationInput {
+            canister_id: target_canister_id,
+            snapshot_id: other_snapshot_id.clone(),
+        });
+    let request_error = submit_request_raw(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        restore_canister_operation,
+    )
+    .unwrap()
+    .0
+    .unwrap_err();
+    assert_eq!(
+        request_error.message,
+        Some("The request has failed validation.".to_string())
+    );
+    assert_eq!(
+        *request_error.details.unwrap().get("info").unwrap(),
+        expected_info
+    );
+
+    let status = canister_status(&env, Some(canister_ids.station), target_canister_id);
+    assert_eq!(status.module_hash, target_module_hash);
+    let other_snapshots: Vec<_> = env
+        .list_canister_snapshots(other_canister_id, Some(canister_ids.station))
+        .unwrap()
+        .into_iter()
+        .map(|snapshot| hex::encode(snapshot.id))
+        .collect();
+    assert_eq!(other_snapshots, vec![other_snapshot_id]);
+}
+
+#[test]
 fn snapshot_unstoppable_external_canister_test() {
     let TestEnv {
         env, canister_ids, ..

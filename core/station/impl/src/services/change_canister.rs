@@ -63,6 +63,32 @@ impl ChangeCanisterService {
         Ok(())
     }
 
+    /// Fails unless `snapshot_id` is one of the snapshots listed for `canister_id`.
+    pub async fn ensure_snapshot_of_canister(
+        &self,
+        canister_id: Principal,
+        snapshot_id: &[u8],
+    ) -> ServiceResult<(), ChangeCanisterError> {
+        let snapshots = mgmt::list_canister_snapshots(CanisterIdRecord { canister_id })
+            .await
+            .map_err(|(_, err)| ChangeCanisterError::Failed {
+                reason: err.to_string(),
+            })?
+            .0;
+
+        if !snapshots.iter().any(|snapshot| snapshot.id == snapshot_id) {
+            return Err(ChangeCanisterError::Failed {
+                reason: format!(
+                    "snapshot {} is not a snapshot of canister {}",
+                    hex::encode(snapshot_id),
+                    canister_id
+                ),
+            });
+        }
+
+        Ok(())
+    }
+
     pub async fn prune_canister(
         &self,
         canister_id: Principal,
@@ -134,6 +160,9 @@ impl ChangeCanisterService {
         canister_id: Principal,
         snapshot_id: Vec<u8>,
     ) -> ServiceResult<(), ChangeCanisterError> {
+        self.ensure_snapshot_of_canister(canister_id, &snapshot_id)
+            .await?;
+
         self.stop_canister(canister_id).await?;
 
         // Take snapshot
