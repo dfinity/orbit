@@ -20,7 +20,8 @@ use pocket_ic::update_candid_as;
 use pocket_ic::PocketIc;
 use sha2::{Digest, Sha256};
 use station_api::{
-    AccountDTO, AllowDTO, AuthScopeDTO, CreateExternalCanisterOperationInput,
+    AccountDTO, AllowDTO, AuthScopeDTO, ConfigureExternalCanisterOperationInput,
+    ConfigureExternalCanisterOperationKindDTO, CreateExternalCanisterOperationInput,
     CreateExternalCanisterOperationKindCreateNewDTO, CreateExternalCanisterOperationKindDTO,
     CycleObtainStrategyDTO, CycleObtainStrategyInput, ExternalCanisterPermissionsCreateInput,
     ExternalCanisterRequestPoliciesCreateInput, HealthStatus, ManageSystemInfoOperationInput,
@@ -521,4 +522,47 @@ fn cycle_obtain_strategy_change_applies_without_upgrade() {
         second_account_balance
     );
     assert!(env.cycle_balance(station_id) <= 450_000_000_000);
+}
+
+#[test]
+fn soft_deleted_external_canister_is_no_longer_monitored() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env_with_config(SetupConfig {
+        start_cycles: Some(10_000_000_000_000),
+        ..Default::default()
+    });
+    let station_id = canister_ids.station;
+
+    let upgrader_id = get_system_info(&env, WALLET_ADMIN_USER, station_id).upgrader_id;
+    env.add_cycles(upgrader_id, 100_000_000_000_000);
+    env.add_cycles(station_id, 100_000_000_000_000);
+
+    let canister_id = create_external_canister(&env, station_id, "unlinked");
+    assert!(monitor_external_canister(
+        &env,
+        station_id,
+        canister_id,
+        1_000_000_000_000,
+        None
+    ));
+
+    let pre_balance = env.cycle_balance(canister_id);
+    run_fund_manager(&env);
+    assert!(env.cycle_balance(canister_id) > pre_balance);
+
+    execute_request(
+        &env,
+        WALLET_ADMIN_USER,
+        station_id,
+        RequestOperationInput::ConfigureExternalCanister(ConfigureExternalCanisterOperationInput {
+            canister_id,
+            kind: ConfigureExternalCanisterOperationKindDTO::SoftDelete,
+        }),
+    )
+    .unwrap();
+
+    let pre_balance = env.cycle_balance(canister_id);
+    run_fund_manager(&env);
+    assert!(env.cycle_balance(canister_id) <= pre_balance);
 }
