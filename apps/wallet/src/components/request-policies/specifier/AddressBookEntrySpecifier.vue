@@ -102,10 +102,11 @@ watch(
         });
         allEntries.push(...entries.address_book_entries);
       }
+      const entriesById = new Map(allEntries.map(entry => [entry.id, entry]));
       // entries the caller cannot read are kept by id
       loadedEntries.value = ids.map(
         id =>
-          allEntries.find(entry => entry.id === id) ?? {
+          entriesById.get(id) ?? {
             id,
             address_owner: id,
             address: '',
