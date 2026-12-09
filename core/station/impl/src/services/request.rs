@@ -91,7 +91,7 @@ impl RequestService {
     ) -> ServiceResult<RequestCallerPrivileges> {
         let approver = self.user_service.get_user_by_identity(&ctx.caller())?;
         let request = self.get_request(request_id)?;
-        let can_approve = request.can_approve(&approver.id);
+        let can_approve = request.can_approve(&approver);
 
         Ok(RequestCallerPrivileges {
             id: *request_id,
@@ -348,7 +348,7 @@ impl RequestService {
         self.request_repository
             .insert(request.to_key(), request.to_owned());
 
-        if request.can_approve(&requester.id) {
+        if request.can_approve(&requester) {
             request.add_approval(requester.id, RequestApprovalStatus::Approved, None)?;
         }
 
@@ -468,7 +468,7 @@ impl RequestService {
         let request_id = HelperMapper::to_uuid(input.request_id)?;
         let mut request = self.get_request(request_id.as_bytes())?;
 
-        if !approver.is_active() || !request.can_approve(&approver.id) {
+        if !request.can_approve(&approver) {
             Err(RequestError::ApprovalNotAllowed)?
         }
 

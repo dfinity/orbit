@@ -7,10 +7,11 @@ use crate::TestEnv;
 use orbit_essentials::api::ApiResult;
 use pocket_ic::update_candid_as;
 use station_api::{
-    AddUserOperationInput, EditPermissionOperationInput, EditUserOperationInput,
-    RequestApprovalStatusDTO, RequestOperationDTO, RequestOperationInput, RequestResourceActionDTO,
-    RequestStatusDTO, ResourceIdDTO, SubmitRequestApprovalInput, SubmitRequestApprovalResponse,
-    SystemResourceActionDTO, SystemUpgradeOperationInput, SystemUpgradeTargetDTO, UserStatusDTO,
+    AddUserOperationInput, EditPermissionOperationInput, EditUserOperationInput, GetRequestInput,
+    GetRequestResponse, RequestApprovalStatusDTO, RequestOperationDTO, RequestOperationInput,
+    RequestResourceActionDTO, RequestStatusDTO, ResourceIdDTO, SubmitRequestApprovalInput,
+    SubmitRequestApprovalResponse, SystemResourceActionDTO, SystemUpgradeOperationInput,
+    SystemUpgradeTargetDTO, UserStatusDTO,
 };
 
 #[test]
@@ -163,7 +164,7 @@ fn inactive_user_cannot_submit_request_approval() {
     for (resource, auth_scope) in [
         (
             station_api::ResourceDTO::System(SystemResourceActionDTO::Upgrade),
-            station_api::AuthScopeDTO::Authenticated,
+            station_api::AuthScopeDTO::Public,
         ),
         (
             station_api::ResourceDTO::Request(RequestResourceActionDTO::Read(ResourceIdDTO::Any)),
@@ -209,7 +210,12 @@ fn inactive_user_cannot_submit_request_approval() {
         station_upgrade.clone(),
     );
     bump_time_to_avoid_ratelimit(&env);
-    let second_request = submit_request(&env, requester, canister_ids.station, station_upgrade);
+    let second_request = submit_request(
+        &env,
+        requester,
+        canister_ids.station,
+        station_upgrade.clone(),
+    );
 
     // an active admin can submit an approval decision
     submit_request_approval(
@@ -254,5 +260,29 @@ fn inactive_user_cannot_submit_request_approval() {
     match second_request.status {
         RequestStatusDTO::Created => (),
         _ => panic!("Unexpected request status: {:?}", second_request.status),
+    };
+
+    // the inactive admin is not reported as able to approve
+    let get_request_input = GetRequestInput {
+        request_id: second_request.id.clone(),
+        with_full_info: Some(false),
+    };
+    let res: (ApiResult<GetRequestResponse>,) = update_candid_as(
+        &env,
+        canister_ids.station,
+        approver,
+        "get_request",
+        (get_request_input,),
+    )
+    .unwrap();
+    assert!(!res.0.unwrap().privileges.can_approve);
+
+    // a request created by the inactive admin does not carry the admin's approval
+    bump_time_to_avoid_ratelimit(&env);
+    let own_request = submit_request(&env, approver, canister_ids.station, station_upgrade);
+    assert!(own_request.approvals.is_empty());
+    match own_request.status {
+        RequestStatusDTO::Created => (),
+        _ => panic!("Unexpected request status: {:?}", own_request.status),
     };
 }
