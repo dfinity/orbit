@@ -3,7 +3,7 @@ use crate::setup::{
     get_canister_wasm, setup_new_env, setup_new_env_with_config, SetupConfig, WALLET_ADMIN_USER,
 };
 use crate::utils::{
-    advance_time_to_burn_cycles, create_icp_account, execute_request,
+    advance_time_to_burn_cycles, create_icp_account, create_icp_account_with_name, execute_request,
     get_core_canister_health_status, get_icp_account_identifier, get_system_info, get_user,
     upgrade_station, user_test_id, NNS_ROOT_CANISTER_ID,
 };
@@ -20,10 +20,10 @@ use pocket_ic::update_candid_as;
 use pocket_ic::PocketIc;
 use sha2::{Digest, Sha256};
 use station_api::{
-    AllowDTO, AuthScopeDTO, CreateExternalCanisterOperationInput,
+    AccountDTO, AllowDTO, AuthScopeDTO, CreateExternalCanisterOperationInput,
     CreateExternalCanisterOperationKindCreateNewDTO, CreateExternalCanisterOperationKindDTO,
-    CycleObtainStrategyInput, ExternalCanisterPermissionsCreateInput,
-    ExternalCanisterRequestPoliciesCreateInput, HealthStatus,
+    CycleObtainStrategyDTO, CycleObtainStrategyInput, ExternalCanisterPermissionsCreateInput,
+    ExternalCanisterRequestPoliciesCreateInput, HealthStatus, ManageSystemInfoOperationInput,
     MonitorExternalCanisterOperationInput, MonitorExternalCanisterOperationKindDTO,
     MonitorExternalCanisterStartInput, MonitorExternalCanisterStrategyDTO, RequestOperationDTO,
     RequestOperationInput, SystemInfoResponse,
@@ -422,4 +422,103 @@ fn external_canisters_are_funded_only_from_station_balance() {
     // monitoring is restored after an upgrade with the same behavior
     upgrade_station(&env, WALLET_ADMIN_USER, station_id, None);
     assert_funding_round(&env);
+}
+
+#[test]
+fn cycle_obtain_strategy_change_applies_without_upgrade() {
+    let TestEnv {
+        env,
+        canister_ids,
+        controller,
+        ..
+    } = setup_new_env_with_config(SetupConfig {
+        start_cycles: Some(10_000_000_000_000),
+        ..Default::default()
+    });
+    let station_id = canister_ids.station;
+
+    // keep the upgrader out of the funding rounds
+    let upgrader_id = get_system_info(&env, WALLET_ADMIN_USER, station_id).upgrader_id;
+    env.add_cycles(upgrader_id, 100_000_000_000_000);
+    env.stop_canister(upgrader_id, Some(NNS_ROOT_CANISTER_ID))
+        .expect("stop canister failed");
+
+    let user = get_user(&env, WALLET_ADMIN_USER, station_id);
+    let funded_icp_account = |name: &str| -> (AccountDTO, AccountIdentifier) {
+        let account = create_icp_account_with_name(&env, station_id, user.id.clone(), name);
+        let account_identifier = AccountIdentifier::from_hex(
+            &get_icp_account_identifier(&account.addresses).expect("no icp address found"),
+        )
+        .unwrap();
+        send_icp_to_account(
+            &env,
+            controller,
+            account_identifier,
+            100 * ICP,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+
+        (account, account_identifier)
+    };
+
+    // the first ICP account becomes the station's cycle obtain strategy
+    let (_, first_account_identifier) = funded_icp_account("first");
+    let (second_account, second_account_identifier) = funded_icp_account("second");
+
+    let set_cycle_obtain_strategy = |strategy: CycleObtainStrategyInput| {
+        execute_request(
+            &env,
+            WALLET_ADMIN_USER,
+            station_id,
+            RequestOperationInput::ManageSystemInfo(ManageSystemInfoOperationInput {
+                name: None,
+                cycle_obtain_strategy: Some(strategy),
+                max_station_backup_snapshots: None,
+                max_upgrader_backup_snapshots: None,
+            }),
+        )
+        .unwrap();
+    };
+
+    let run_station_top_up_round = || {
+        while env.cycle_balance(station_id) > 450_000_000_000 {
+            advance_time_to_burn_cycles(&env, NNS_ROOT_CANISTER_ID, station_id, 450_000_000_000);
+        }
+        run_fund_manager(&env);
+    };
+
+    set_cycle_obtain_strategy(CycleObtainStrategyInput::MintFromNativeToken {
+        account_id: second_account.id.clone(),
+    });
+
+    run_station_top_up_round();
+
+    assert_eq!(
+        get_icp_account_balance(&env, first_account_identifier),
+        100 * ICP
+    );
+    assert!(get_icp_account_balance(&env, second_account_identifier) < 100 * ICP);
+    assert!(env.cycle_balance(station_id) > 450_000_000_000);
+
+    set_cycle_obtain_strategy(CycleObtainStrategyInput::Disabled);
+    assert!(matches!(
+        get_system_info(&env, WALLET_ADMIN_USER, station_id).cycle_obtain_strategy,
+        CycleObtainStrategyDTO::Disabled
+    ));
+
+    let second_account_balance = get_icp_account_balance(&env, second_account_identifier);
+    run_station_top_up_round();
+
+    assert_eq!(
+        get_icp_account_balance(&env, first_account_identifier),
+        100 * ICP
+    );
+    assert_eq!(
+        get_icp_account_balance(&env, second_account_identifier),
+        second_account_balance
+    );
+    assert!(env.cycle_balance(station_id) <= 450_000_000_000);
 }

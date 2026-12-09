@@ -21,6 +21,7 @@ use crate::{
     },
     services::{
         change_canister::{ChangeCanisterService, CHANGE_CANISTER_SERVICE},
+        cycle_manager::CYCLE_MANAGER,
         disaster_recovery::DISASTER_RECOVERY_SERVICE,
         request::{RequestService, REQUEST_SERVICE},
     },
@@ -152,6 +153,7 @@ impl SystemService {
         }
 
         if let Some(strategy) = input.cycle_obtain_strategy {
+            CYCLE_MANAGER.set_global_cycle_obtain_strategy(&strategy);
             system_info.set_cycle_obtain_strategy(strategy);
         }
 
