@@ -1754,9 +1754,8 @@ fn restore_requires_snapshot_of_target_canister() {
     let target_module_hash =
         canister_status(&env, Some(canister_ids.station), target_canister_id).module_hash;
 
-    let expected_info = format!(
-        "The canister change failed due to snapshot {other_snapshot_id} is not a snapshot of canister {target_canister_id}"
-    );
+    let expected_info =
+        format!("snapshot {other_snapshot_id} is not a snapshot of canister {target_canister_id}");
 
     let restore_canister_operation =
         RequestOperationInput::RestoreExternalCanister(RestoreExternalCanisterOperationInput {
