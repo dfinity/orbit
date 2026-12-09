@@ -13,8 +13,14 @@ set -eEuo pipefail
 # This sets the headers of a wallet release's own asset config (its "**/*" rule, by default
 # from the newest stable release) on /v<version>/index.html of every versioned UI that is
 # served without a Content-Security-Policy. It changes headers only, never content or any
-# other property, through the asset canister's set_asset_properties. A page with an inline
+# other property. A page that already has a CSP is never touched, and a page with an inline
 # script is skipped, because the config's CSP would block it.
+#
+# The changes go in as SetAssetProperties operations of one batch (create_batch, then
+# commit_batch), never through the asset canister's set_asset_properties method. That method
+# updates the asset's certification tree but does not publish the new root with
+# certified_data_set, so afterwards every response of the canister would fail certification
+# at the gateway. commit_batch publishes the root, and applies all pages at once.
 #
 # The signing key can be a pem file (--pem) or read straight from 1Password
 # (--op op://Vault/Item/field). It is the same deploy identity scripts/deploy-app uses.
@@ -168,6 +174,12 @@ TARGETS=()
 for v in $VERSIONS; do
   state="$(probe "$v")" || die "could not check v$v; nothing was changed"
   [[ "$state" != missing ]] || die "v$v is not on the canister at $SITE"
+  # Never overwrite a policy a page already has: a later --revert would clear it rather
+  # than restore it, leaving the page frameable.
+  if [[ -z "$REVERT" && "$state" == present-csp ]]; then
+    echo "skipping v$v: it already has a Content-Security-Policy, left as it is" >&2
+    continue
+  fi
   # perl rather than grep -P, which the BSD grep on macOS lacks.
   if [[ -z "$REVERT" ]] && perl -0ne 'exit(/<script(?![^>]*\bsrc=)[^>]*>\s*\S/i ? 0 : 1)' "$TMP/body"; then
     echo "skipping v$v: its index.html has an inline script the CSP would block" >&2
@@ -197,14 +209,15 @@ if [[ -n "$REVERT" ]]; then
 else
   HEADERS_FIELD="opt opt $HEADERS_CANDID"
 fi
-arg_for() {
-  printf '(record { key = "/v%s/index.html"; headers = %s; max_age = null; allow_raw_access = null; is_aliased = null })' \
+op_for() {
+  printf 'variant { SetAssetProperties = record { key = "/v%s/index.html"; headers = %s; max_age = null; allow_raw_access = null; is_aliased = null } }' \
     "$1" "$HEADERS_FIELD"
 }
+OPERATIONS="vec { $(for v in "${TARGETS[@]}"; do op_for "$v"; printf '; '; done) }"
 
 if [[ -n "$DRY" ]]; then
-  echo "dry run: would call set_asset_properties on $CANISTER with:"
-  for v in "${TARGETS[@]}"; do echo "  $(arg_for "$v")"; done
+  echo "dry run: would create a batch on $CANISTER and commit it with these operations:"
+  for v in "${TARGETS[@]}"; do echo "  $(op_for "$v")"; done
   exit 0
 fi
 
@@ -228,11 +241,23 @@ dfx identity import "$IDENTITY" "$PEM" --storage-mode plaintext --force >/dev/nu
 # passphrase prompt, so the identity has to be plaintext.
 export DFX_WARNING=-mainnet_plaintext_identity
 
-# 5. Set the properties, one page at a time, then read the headers back from the site.
-for v in "${TARGETS[@]}"; do
-  echo "==> /v$v/index.html"
-  dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" set_asset_properties "$(arg_for "$v")" >/dev/null
-done
+# 5. Apply all pages in one batch. commit_batch publishes the new certified root; a bare
+#    set_asset_properties call would not (see the header of this script).
+echo "==> creating a batch"
+created="$(dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" create_batch '(record {})')" \
+  || die "could not create a batch: $created"
+BATCH_ID="$(grep -o -E 'batch_id = [0-9_]+' <<<"$created" | head -1 | sed -E 's/[^0-9]//g')"
+[[ -n "$BATCH_ID" ]] || die "could not read the batch id from: $created"
+echo "==> committing batch $BATCH_ID ($(printf '/v%s/index.html ' "${TARGETS[@]}"))"
+dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" commit_batch \
+  "(record { batch_id = $BATCH_ID : nat; operations = $OPERATIONS })" >/dev/null
+
+# The root page must still pass certification. If it does not, every page is down: redeploy
+# the current release with scripts/deploy-app, whose commit republishes the root.
+root_code="$(curl -s -o "$TMP/root" -w '%{http_code}' -m 30 "$SITE/")" || root_code="failed"
+if [[ "$root_code" != "200" ]]; then
+  echo "WARNING: $SITE/ now answers $root_code. Redeploy with scripts/deploy-app to restore it." >&2
+fi
 
 echo "==> served now (the gateway may cache a response for a short while):"
 for v in "${TARGETS[@]}"; do
