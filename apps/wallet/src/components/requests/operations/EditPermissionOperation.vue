@@ -3,11 +3,19 @@
     <RequestOperationListRow v-if="operation.input.resource">
       <template #name>{{ $t('terms.resource') }}</template>
       <template #content>
-        {{
-          $t(
-            `permissions.resources.${fromResourceToResourceEnum(operation.input.resource).toLowerCase()}`,
-          )
-        }}
+        {{ $t(`permissions.resources.${resourceType.toLowerCase()}`) }}
+      </template>
+    </RequestOperationListRow>
+    <RequestOperationListRow v-if="targetId">
+      <template #name>{{ $t(`permissions.resources.${resourceType.toLowerCase()}`) }}</template>
+      <template #content>
+        <span class="text-break" data-test-id="edit-permission-target">{{ targetId }}</span>
+      </template>
+    </RequestOperationListRow>
+    <RequestOperationListRow v-if="targetMethod">
+      <template #name>{{ $t('external_canisters.perform_call.method_name') }}</template>
+      <template #content>
+        <span class="text-break" data-test-id="edit-permission-method">{{ targetMethod }}</span>
       </template>
     </RequestOperationListRow>
   </div>
@@ -24,6 +32,21 @@
       {{ $t('requests.failed_to_fetch_details') }}
       <div>{{ currentPermissionFailed }}</div>
     </VAlert>
+
+    <div v-if="targetId" class="d-flex flex-column ga-0 text-caption">
+      <RequestOperationListRow>
+        <template #name>{{ $t(`permissions.resources.${resourceType.toLowerCase()}`) }}</template>
+        <template #content>
+          <span class="text-break" data-test-id="edit-permission-target">{{ targetId }}</span>
+        </template>
+      </RequestOperationListRow>
+      <RequestOperationListRow v-if="targetMethod">
+        <template #name>{{ $t('external_canisters.perform_call.method_name') }}</template>
+        <template #content>
+          <span class="text-break" data-test-id="edit-permission-method">{{ targetMethod }}</span>
+        </template>
+      </RequestOperationListRow>
+    </div>
 
     <PermissionItemForm
       v-if="permission.allow && permission.resource"
@@ -42,7 +65,11 @@ import { VProgressCircular } from 'vuetify/components';
 import PermissionItemForm from '~/components/permissions/PermissionItemForm.vue';
 import logger from '~/core/logger.core';
 import { EditPermissionOperation, Permission, Request } from '~/generated/station/station.did';
-import { fromResourceToResourceEnum } from '~/mappers/permissions.mapper';
+import {
+  fromResourceToResourceEnum,
+  fromResourceToTargetId,
+  fromResourceToTargetMethod,
+} from '~/mappers/permissions.mapper';
 import { useStationStore } from '~/stores/station.store';
 import RequestOperationListRow from '../RequestOperationListRow.vue';
 import { useAppStore } from '~/stores/app.store';
@@ -61,6 +88,9 @@ const props = withDefaults(
 );
 
 const isListMode = computed(() => props.mode === 'list');
+const resourceType = computed(() => fromResourceToResourceEnum(props.operation.input.resource));
+const targetId = computed(() => fromResourceToTargetId(props.operation.input.resource));
+const targetMethod = computed(() => fromResourceToTargetMethod(props.operation.input.resource));
 const isDiffMode = computed(() => !isListMode.value && variantIs(props.request.status, 'Created'));
 const station = useStationStore();
 const appStore = useAppStore();
