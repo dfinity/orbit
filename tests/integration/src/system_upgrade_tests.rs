@@ -512,10 +512,16 @@ fn failed_system_restore() {
         match status {
             RequestStatusDTO::Failed { reason } => {
                 let reason = reason.unwrap();
-                assert!(
-                    reason.contains("Invalid snapshot ID length") || reason.contains("IC0408"),
-                    "Unexpected error reason: {reason}"
-                );
+                match target {
+                    SystemRestoreTargetDTO::RestoreStation => assert!(
+                        reason.contains("Invalid snapshot ID length") || reason.contains("IC0408"),
+                        "Unexpected error reason: {reason}"
+                    ),
+                    SystemRestoreTargetDTO::RestoreUpgrader => assert!(
+                        reason.contains("snapshot 2a is not a snapshot of canister"),
+                        "Unexpected error reason: {reason}"
+                    ),
+                }
             }
             _ => panic!("Unexpected request status: {status:?}"),
         };

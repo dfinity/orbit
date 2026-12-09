@@ -1,5 +1,6 @@
 use super::{Create, Execute, RequestExecuteStage};
 use crate::{
+    core::validation::EnsureExternalCanister,
     errors::{RequestError, RequestExecuteError},
     models::{
         Request, RequestOperation, RestoreExternalCanisterOperation,
@@ -24,6 +25,8 @@ impl Create<RestoreExternalCanisterOperationInput> for RestoreExternalCanisterRe
         operation_input: RestoreExternalCanisterOperationInput,
     ) -> Result<Request, RequestError> {
         let operation_input: RestoreExternalCanisterOperationInputModel = operation_input.into();
+
+        EnsureExternalCanister::ensure_external_canister(operation_input.canister_id)?;
 
         CHANGE_CANISTER_SERVICE
             .ensure_snapshot_of_canister(operation_input.canister_id, &operation_input.snapshot_id)
