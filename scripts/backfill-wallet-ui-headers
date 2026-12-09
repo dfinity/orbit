@@ -255,8 +255,10 @@ dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" commit_batch \
 # The root page must still pass certification. If it does not, every page is down: redeploy
 # the current release with scripts/deploy-app, whose commit republishes the root.
 root_code="$(curl -s -o "$TMP/root" -w '%{http_code}' -m 30 "$SITE/")" || root_code="failed"
+ROOT_OK=1
 if [[ "$root_code" != "200" ]]; then
-  echo "WARNING: $SITE/ now answers $root_code. Redeploy with scripts/deploy-app to restore it." >&2
+  ROOT_OK=""
+  echo "ERROR: $SITE/ now answers $root_code. Redeploy with scripts/deploy-app to restore it." >&2
 fi
 
 echo "==> served now (the gateway may cache a response for a short while):"
@@ -268,4 +270,7 @@ for v in "${TARGETS[@]}"; do
   esac
   echo "  $SITE/v$v/  $state"
 done
+# Exit nonzero after the diagnostics above, so that a chained run (playground, then
+# production) stops here instead of carrying on.
+[[ -n "$ROOT_OK" ]] || die "the root page failed its check after the commit; see above"
 echo "done."
