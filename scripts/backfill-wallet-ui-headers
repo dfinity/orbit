@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+set -eEuo pipefail
+
+# Give the wallet's older versioned UIs the security headers they are missing.
+#
+# The wallet canister keeps every earlier UI under /v<version>/, so that a station on an
+# older API version is served the UI that matches it. Each of those pages keeps the headers
+# it was uploaded with: a deploy only sets headers on the files it uploads. Releases 0.7.0
+# to 0.8.1 were packaged without their .ic-assets.json (fixed in #683), so their
+# /v<version>/index.html is served with no Content-Security-Policy and no X-Frame-Options,
+# and another site can frame it.
+#
+# This sets the headers of a wallet release's own asset config (its "**/*" rule, by default
+# from the newest stable release) on /v<version>/index.html of every versioned UI that is
+# served without a Content-Security-Policy. It changes headers only, never content, through
+# the asset canister's set_asset_properties. A page with an inline script is skipped,
+# because the config's CSP would block it.
+#
+# The signing key can be a pem file (--pem) or read straight from 1Password
+# (--op op://Vault/Item/field). It is the same deploy identity scripts/deploy-app uses.
+#
+# Needs: gh, jq, curl, shasum, tar, perl, dfx (and op for --op).
+
+REPO="dfinity/orbit"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TAG_PREFIX="@orbit/wallet-dapp-v"
+declare -A SITES=(
+  [playground]="https://playground.orbitwallet.io"
+  [production]="https://app.orbit.global"
+)
+
+ENV="" PEM="" OP_REF="" TAG="" VERSIONS="" IDENTITY="orbit-ui-headers" YES="" DRY="" REVERT=""
+
+usage() {
+  cat <<EOF
+Usage: $0 --env <playground|production> (--pem <file> | --op <ref>) [options]
+
+Signing key (one is required, except with --dry-run). The identity must be allowed to
+commit to the wallet's asset canister, as for scripts/deploy-app.
+  --pem <file>          Path to the identity pem on disk.
+  --op <ref>            1Password secret reference, e.g. "op://Vault/Item/production.sk.pem".
+
+Other:
+  --versions "<v> ..."  Versions to update, e.g. "0.7.0 0.8.0 0.8.1". Default: every
+                        versioned UI in compat.json that is served without a CSP.
+  --tag <tag>           Wallet release whose asset config supplies the headers.
+                        Default: the newest stable wallet release.
+  --revert              Remove the headers again from --versions (requires --versions).
+  --dry-run             Show what would change; load no key and change nothing.
+  --yes                 Skip the confirmation prompt.
+
+Examples:
+  $0 --env playground --dry-run
+  $0 --env production --op "op://Orbit Mgmt/<item>/production.sk.pem"
+EOF
+}
+
+die() { echo "error: $*" >&2; exit 1; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --env) ENV="$2"; shift 2 ;;
+    --pem) PEM="$2"; shift 2 ;;
+    --op) OP_REF="$2"; shift 2 ;;
+    --tag) TAG="$2"; shift 2 ;;
+    --versions) VERSIONS="$2"; shift 2 ;;
+    --revert) REVERT=1; shift ;;
+    --yes) YES=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; die "unknown argument: $1" ;;
+  esac
+done
+
+[[ -n "${SITES[$ENV]:-}" ]] || { usage; die "--env must be playground or production"; }
+[[ -n "$DRY" || -n "$PEM" || -n "$OP_REF" ]] || { usage; die "a key is required: pass --pem or --op"; }
+[[ -z "$PEM" || -z "$OP_REF" ]] || die "pass only one of --pem / --op"
+[[ -z "$PEM" || -f "$PEM" ]] || die "pem file not found: $PEM"
+[[ -z "$REVERT" || -n "$VERSIONS" ]] || die "--revert needs --versions"
+for c in gh jq curl shasum tar perl; do command -v "$c" >/dev/null || die "$c not found"; done
+[[ -n "$DRY" ]] || command -v dfx >/dev/null || die "dfx not found"
+cd "$ROOT"
+
+SITE="${SITES[$ENV]}"
+CANISTER="$(jq -r ".app_wallet.${ENV} // empty" canister_ids.json)"
+[[ -n "$CANISTER" ]] || die "no canister id for app_wallet.${ENV} in canister_ids.json"
+
+# Scratch space for the release download and, later, the key and an isolated dfx home.
+TMP="$(mktemp -d)"; chmod 700 "$TMP"
+cleanup() { rm -rf "$TMP"; return 0; }
+trap cleanup EXIT
+
+has_csp() { curl -s -D - -o /dev/null -m 30 "$1" | grep -qi '^content-security-policy:'; }
+
+# 1. The headers to set: the "**/*" rule of a release's own .ic-assets.json. The release
+#    artifact is verified against the checksum published beside it, as deploy-app does.
+if [[ -z "$TAG" ]]; then
+  TAG="$(gh api "repos/$REPO/releases?per_page=100" \
+    --jq '.[] | select(.prerelease == false and .draft == false) | .tag_name' \
+    | grep -E "^${TAG_PREFIX}[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | tail -1)"
+  [[ -n "$TAG" ]] || die "could not resolve the latest stable ${TAG_PREFIX} release"
+fi
+
+HEADERS_CANDID="" RAW_ACCESS=""
+if [[ -z "$REVERT" ]]; then
+  ASSETS="$(gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets')"
+  url_of() { jq -r --arg n "$1" '.[] | select(.name == $n) | .browser_download_url' <<<"$ASSETS"; }
+  curl -sSfL -m 300 -o "$TMP/wallet.tar" "$(url_of wallet-dapp.tar.gz)" || die "could not download the $TAG artifact"
+  expected="$(curl -sSfL -m 60 "$(url_of wallet-dapp.tar.gz.sha256)" | tr -d '[:space:]')"
+  actual="$(shasum -a 256 "$TMP/wallet.tar" | awk '{ print $1 }')"
+  [[ "$expected" == "$actual" ]] || die "checksum mismatch for the $TAG artifact"
+
+  # The artifact is a plain tar despite its .tar.gz name; tar detects the format.
+  CONFIG="$(tar -xOf "$TMP/wallet.tar" ./.ic-assets.json 2>/dev/null || tar -xOf "$TMP/wallet.tar" .ic-assets.json 2>/dev/null)" \
+    || die "$TAG has no .ic-assets.json; use a release built after #683"
+  RULE="$(jq -c '.[] | select(.match == "**/*")' <<<"$CONFIG")"
+  [[ -n "$RULE" ]] || die "$TAG's .ic-assets.json has no \"**/*\" rule"
+  jq -e '.headers["Content-Security-Policy"] and .headers["X-Frame-Options"]' <<<"$RULE" >/dev/null \
+    || die "$TAG's \"**/*\" rule does not set Content-Security-Policy and X-Frame-Options"
+  # Candid for vec record { text; text }. JSON string escapes are valid Candid text escapes.
+  HEADERS_CANDID="vec { $(jq -r '[.headers | to_entries[] | "record { \(.key | @json); \(.value | @json) }"] | join("; ")' <<<"$RULE") }"
+  RAW_ACCESS="$(jq -r 'if has("allow_raw_access") then .allow_raw_access | tostring else "" end' <<<"$RULE")"
+fi
+
+# 2. Which versions. By default, every versioned UI listed in the deployed compat.json that
+#    is served but has no CSP. Versions that already have one keep their own policy.
+if [[ -z "$VERSIONS" ]]; then
+  for v in $(curl -sSf -m 30 "$SITE/compat.json" | jq -r '[.api.compatibility[].ui[]] | unique | .[]' | sort -V); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' -m 20 "$SITE/v$v/index.html")"
+    [[ "$code" == "200" ]] || continue
+    has_csp "$SITE/v$v/" || VERSIONS="$VERSIONS $v"
+  done
+  VERSIONS="${VERSIONS# }"
+fi
+[[ -n "$VERSIONS" ]] || { echo "Every versioned UI on $SITE already has a Content-Security-Policy. Nothing to do."; exit 0; }
+
+# 3. A page with an inline script would be broken by the config's CSP, which only allows
+#    the inline scripts of the release it came from. Skip such a page rather than break it.
+TARGETS=()
+for v in $VERSIONS; do
+  page="$(curl -sSf -m 30 "$SITE/v$v/index.html")" || die "v$v/index.html is not served on $SITE"
+  # perl rather than grep -P, which the BSD grep on macOS lacks.
+  if [[ -z "$REVERT" ]] && perl -0ne 'exit(/<script(?![^>]*\bsrc=)[^>]*>\s*\S/i ? 0 : 1)' <<<"$page"; then
+    echo "skipping v$v: its index.html has an inline script the CSP would block" >&2
+    continue
+  fi
+  TARGETS+=("$v")
+done
+[[ ${#TARGETS[@]} -gt 0 ]] || die "no version left to update"
+
+echo "-------------------------------------------------------------"
+echo "  environment: $ENV"
+echo "  canister   : $CANISTER"
+echo "  site       : $SITE"
+if [[ -n "$REVERT" ]]; then
+  echo "  action     : REMOVE the headers"
+else
+  echo "  headers    : the \"**/*\" rule of $TAG ($(jq -r '.headers | keys | join(", ")' <<<"$RULE"))"
+fi
+echo "  pages      : $(printf '/v%s/index.html ' "${TARGETS[@]}")"
+echo "  key        : ${PEM:-${OP_REF:-<none, dry run>}}"
+echo "-------------------------------------------------------------"
+
+if [[ -n "$REVERT" ]]; then
+  PROPS="headers = opt null; max_age = null; allow_raw_access = null; is_aliased = null"
+else
+  RAW_FIELD="allow_raw_access = null"
+  [[ -z "$RAW_ACCESS" ]] || RAW_FIELD="allow_raw_access = opt opt $RAW_ACCESS"
+  PROPS="headers = opt opt $HEADERS_CANDID; max_age = null; $RAW_FIELD; is_aliased = null"
+fi
+arg_for() { printf '(record { key = "/v%s/index.html"; %s })' "$1" "$PROPS"; }
+
+if [[ -n "$DRY" ]]; then
+  echo "dry run: would call set_asset_properties on $CANISTER with:"
+  for v in "${TARGETS[@]}"; do echo "  $(arg_for "$v")"; done
+  exit 0
+fi
+
+if [[ -z "$YES" ]]; then
+  read -r -p "Update the headers on $ENV? [y/N]: " ok
+  [[ "$ok" =~ ^[yY] ]] || { echo "cancelled."; exit 1; }
+fi
+
+# 4. Load the key into a throwaway dfx home, removed on exit, as scripts/deploy-backend does.
+#    DFX_CONFIG_ROOT only, never HOME: dfx is usually a dfxvm shim that resolves its version
+#    under $HOME.
+if [[ -n "$OP_REF" ]]; then
+  command -v op >/dev/null || die "1Password CLI (op) not found"
+  echo "==> reading key from 1Password"
+  PEM="$TMP/identity.pem"; touch "$PEM"; chmod 600 "$PEM"
+  op read "$OP_REF" > "$PEM" || die "could not read the key from 1Password ($OP_REF)"
+fi
+export DFX_CONFIG_ROOT="$TMP/dfx"; mkdir -p "$DFX_CONFIG_ROOT"
+dfx identity import "$IDENTITY" "$PEM" --storage-mode plaintext --force >/dev/null
+# Mainnet refuses a plaintext identity unless told otherwise. Nothing here can answer a
+# passphrase prompt, so the identity has to be plaintext.
+export DFX_WARNING=-mainnet_plaintext_identity
+
+# 5. Set the properties, one page at a time, then read the headers back from the site.
+for v in "${TARGETS[@]}"; do
+  echo "==> /v$v/index.html"
+  dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" set_asset_properties "$(arg_for "$v")" >/dev/null
+done
+
+echo "==> served headers now (the gateway may cache a response for a short while):"
+for v in "${TARGETS[@]}"; do
+  if has_csp "$SITE/v$v/"; then state="Content-Security-Policy present"; else state="no Content-Security-Policy"; fi
+  echo "  $SITE/v$v/  $state"
+done
+echo "done."
