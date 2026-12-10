@@ -18,6 +18,14 @@
         <span class="text-break" data-test-id="edit-permission-method">{{ targetMethod }}</span>
       </template>
     </RequestOperationListRow>
+    <RequestOperationListRow v-if="validationMethod">
+      <template #name>{{ $t('external_canisters.perform_call.validation_method') }}</template>
+      <template #content>
+        <span class="text-break" data-test-id="edit-permission-validation-method">
+          {{ validationMethod }}
+        </span>
+      </template>
+    </RequestOperationListRow>
   </div>
   <VProgressCircular v-else-if="loading" indeterminate />
 
@@ -33,8 +41,8 @@
       <div>{{ currentPermissionFailed }}</div>
     </VAlert>
 
-    <div v-if="targetId" class="d-flex flex-column ga-0 text-caption">
-      <RequestOperationListRow>
+    <div v-if="targetId || validationMethod" class="d-flex flex-column ga-0 text-caption">
+      <RequestOperationListRow v-if="targetId">
         <template #name>{{ $t(`permissions.resources.${resourceType.toLowerCase()}`) }}</template>
         <template #content>
           <span class="text-break" data-test-id="edit-permission-target">{{ targetId }}</span>
@@ -44,6 +52,14 @@
         <template #name>{{ $t('external_canisters.perform_call.method_name') }}</template>
         <template #content>
           <span class="text-break" data-test-id="edit-permission-method">{{ targetMethod }}</span>
+        </template>
+      </RequestOperationListRow>
+      <RequestOperationListRow v-if="validationMethod">
+        <template #name>{{ $t('external_canisters.perform_call.validation_method') }}</template>
+        <template #content>
+          <span class="text-break" data-test-id="edit-permission-validation-method">
+            {{ validationMethod }}
+          </span>
         </template>
       </RequestOperationListRow>
     </div>
@@ -73,6 +89,7 @@ import {
 import { useStationStore } from '~/stores/station.store';
 import RequestOperationListRow from '../RequestOperationListRow.vue';
 import { useAppStore } from '~/stores/app.store';
+import { useI18n } from 'vue-i18n';
 import { variantIs } from '~/utils/helper.utils';
 import { getErrorMessage } from '~/utils/error.utils';
 
@@ -87,10 +104,30 @@ const props = withDefaults(
   },
 );
 
+const i18n = useI18n();
 const isListMode = computed(() => props.mode === 'list');
 const resourceType = computed(() => fromResourceToResourceEnum(props.operation.input.resource));
 const targetId = computed(() => fromResourceToTargetId(props.operation.input.resource));
 const targetMethod = computed(() => fromResourceToTargetMethod(props.operation.input.resource));
+const validationMethod = computed(() => {
+  const resource = props.operation.input.resource;
+  if (!variantIs(resource, 'ExternalCanister') || !variantIs(resource.ExternalCanister, 'Call')) {
+    return undefined;
+  }
+
+  const validation = resource.ExternalCanister.Call.validation_method;
+  if (!variantIs(validation, 'ValidationMethod')) {
+    return i18n.t('external_canisters.perform_call.validation_method_item_none');
+  }
+
+  const { canister_id, method_name } = validation.ValidationMethod;
+  return canister_id.toText() === targetId.value
+    ? method_name
+    : i18n.t('external_canisters.perform_call.validation_method_item_remote', {
+        method: method_name,
+        canister: canister_id.toText(),
+      });
+});
 const isDiffMode = computed(() => !isListMode.value && variantIs(props.request.status, 'Created'));
 const station = useStationStore();
 const appStore = useAppStore();
