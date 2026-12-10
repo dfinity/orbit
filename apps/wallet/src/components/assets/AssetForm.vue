@@ -54,7 +54,9 @@
       :current-metadata="currentAsset?.metadata"
       :lock-ledger-canister-id="props.lockLedgerCanisterId.value"
     ></InternetComputerNativeStandardForm>
-    <template v-if="model.blockchain && model.standards && model.standards.length > 0">
+    <template
+      v-if="isViewMode || (model.blockchain && model.standards && model.standards.length > 0)"
+    >
       <DiffView :before-value="currentAsset?.name" :after-value="model.name">
         <template #default="{ value, diffMode }">
           <VTextField
@@ -254,8 +256,8 @@ function compareAssetMetadata(
     return false;
   }
 
-  before = before.filter(item => !icpKeys.includes(item.key));
-  after = after.filter(item => !icpKeys.includes(item.key));
+  before = before.filter(item => !hiddenMetadataKeys.value.includes(item.key));
+  after = after.filter(item => !hiddenMetadataKeys.value.includes(item.key));
 
   return compareMetadata(before, after);
 }

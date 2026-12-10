@@ -1,5 +1,5 @@
 <template>
-  <DiffView :before-value="currentLedgerId" :after-value="ledgerId">
+  <DiffView :before-value="diffBefore(currentLedgerId)" :after-value="ledgerId ?? ''">
     <template #default="{ value, diffMode }">
       <VTextField
         :model-value="value"
@@ -24,7 +24,7 @@
       />
     </template>
   </DiffView>
-  <DiffView :before-value="currentIndexId" :after-value="indexId">
+  <DiffView :before-value="diffBefore(currentIndexId)" :after-value="indexId ?? ''">
     <template #default="{ value, diffMode }">
       <VTextField
         :model-value="value"
@@ -92,6 +92,10 @@ const currentLedgerId = computed<string | undefined>(
 const currentIndexId = computed<string | undefined>(
   () => props.currentMetadata?.find(m => m.key === 'index_canister_id')?.value,
 );
+
+// An id that is absent compares as empty, so setting or removing it shows as a change.
+const diffBefore = (value: string | undefined): string | undefined =>
+  props.currentMetadata ? (value ?? '') : undefined;
 
 // The station rejects an edit that repoints or drops a ledger canister id that is already set, so
 // the field is only writable while the asset does not have one yet. The flag has to come from a
