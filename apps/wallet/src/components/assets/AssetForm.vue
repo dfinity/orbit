@@ -55,7 +55,7 @@
       :lock-ledger-canister-id="props.lockLedgerCanisterId.value"
     ></InternetComputerNativeStandardForm>
     <template
-      v-if="isViewMode || (model.blockchain && model.standards && model.standards.length > 0)"
+      v-if="model.blockchain && (isViewMode || (model.standards && model.standards.length > 0))"
     >
       <DiffView :before-value="currentAsset?.name" :after-value="model.name">
         <template #default="{ value, diffMode }">

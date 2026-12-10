@@ -173,4 +173,32 @@ describe('EditAssetOperation', () => {
       [{ key: 'tier', value: 'premium' }],
     ]);
   });
+
+  it('shows a removed index canister id with an empty value as a change', async () => {
+    const wrapper = await mountPreview(
+      [
+        { key: 'ledger_canister_id', value: 'ryjl3-tyaaa-aaaaa-aaaba-cai' },
+        { key: 'index_canister_id', value: '' },
+      ],
+      { RemoveKeys: ['index_canister_id'] },
+    );
+
+    expect(wrapper.find('input[name="metadata_index_canister_id-before"]').exists()).toBe(true);
+    expect(wrapper.find('input[name="metadata_index_canister_id"]').attributes('placeholder')).toBe(
+      'None',
+    );
+  });
+
+  it('shows no asset fields when the asset cannot be loaded', async () => {
+    vi.spyOn(services().station, 'getAsset').mockRejectedValueOnce(new Error('unavailable'));
+
+    const operation = operationWithChange({ RemoveKeys: ['tier'] });
+    const wrapper = mount(EditAssetOperation, {
+      props: { request: requestWith(operation), operation, mode: 'detail' },
+    });
+    await flushPromises();
+
+    expect(wrapper.find('input[name="name"]').exists()).toBe(false);
+    expect(wrapper.findAllComponents(MetadataField)).toHaveLength(0);
+  });
 });
