@@ -153,7 +153,6 @@ impl SystemService {
         }
 
         if let Some(strategy) = input.cycle_obtain_strategy {
-            CYCLE_MANAGER.set_global_cycle_obtain_strategy(&strategy);
             system_info.set_cycle_obtain_strategy(strategy);
         }
 
@@ -180,6 +179,8 @@ impl SystemService {
 
         let res = Self::do_update_system_info(&mut system_info, input).await;
 
+        // The running monitor follows the strategy that is stored, so both change together.
+        CYCLE_MANAGER.set_global_cycle_obtain_strategy(system_info.get_cycle_obtain_strategy());
         write_system_info(system_info);
 
         res
