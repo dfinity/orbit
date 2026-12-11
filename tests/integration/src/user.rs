@@ -1,4 +1,5 @@
 use crate::setup::{setup_new_env, WALLET_ADMIN_USER};
+use crate::station_test_data::request_policy::{edit_request_policy, list_request_policies};
 use crate::utils::{
     add_user, bump_time_to_avoid_ratelimit, execute_request, get_request, submit_request,
     submit_request_approval, user_test_id, ADMIN_GROUP_ID,
@@ -7,11 +8,13 @@ use crate::TestEnv;
 use orbit_essentials::api::ApiResult;
 use pocket_ic::update_candid_as;
 use station_api::{
-    AddUserOperationInput, EditPermissionOperationInput, EditUserOperationInput, GetRequestInput,
-    GetRequestResponse, RequestApprovalStatusDTO, RequestOperationDTO, RequestOperationInput,
-    RequestResourceActionDTO, RequestStatusDTO, ResourceIdDTO, SubmitRequestApprovalInput,
-    SubmitRequestApprovalResponse, SystemResourceActionDTO, SystemUpgradeOperationInput,
-    SystemUpgradeTargetDTO, UserStatusDTO,
+    AddAddressBookEntryOperationInput, AddUserOperationInput, EditPermissionOperationInput,
+    EditRequestPolicyOperationInput, EditUserOperationInput, GetRequestInput, GetRequestResponse,
+    QuorumDTO, QuorumPercentageDTO, RequestApprovalStatusDTO, RequestOperationDTO,
+    RequestOperationInput, RequestPolicyRuleDTO, RequestResourceActionDTO, RequestSpecifierDTO,
+    RequestStatusDTO, ResourceIdDTO, SubmitRequestApprovalInput, SubmitRequestApprovalResponse,
+    SystemResourceActionDTO, SystemUpgradeOperationInput, SystemUpgradeTargetDTO, UserSpecifierDTO,
+    UserStatusDTO,
 };
 
 #[test]
@@ -271,4 +274,220 @@ fn inactive_user_cannot_submit_request_approval() {
     )
     .unwrap();
     assert!(!res.0.unwrap().privileges.can_approve);
+}
+
+#[test]
+fn approvals_of_inactive_users_are_not_counted() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let first_approver = add_user(&env, user_test_id(0), vec![], canister_ids.station);
+    let second_approver = add_user(&env, user_test_id(1), vec![], canister_ids.station);
+    let third_approver = add_user(&env, user_test_id(2), vec![], canister_ids.station);
+
+    // address book entries need two approvals from the three approvers
+    let add_address_book_entry_policy =
+        list_request_policies(&env, canister_ids.station, WALLET_ADMIN_USER)
+            .unwrap()
+            .0
+            .unwrap()
+            .policies
+            .into_iter()
+            .find(|policy| matches!(policy.specifier, RequestSpecifierDTO::AddAddressBookEntry))
+            .unwrap();
+    edit_request_policy(
+        &env,
+        canister_ids.station,
+        WALLET_ADMIN_USER,
+        EditRequestPolicyOperationInput {
+            policy_id: add_address_book_entry_policy.id,
+            specifier: Some(RequestSpecifierDTO::AddAddressBookEntry),
+            rule: Some(RequestPolicyRuleDTO::Quorum(QuorumDTO {
+                approvers: UserSpecifierDTO::Id(vec![
+                    first_approver.id.clone(),
+                    second_approver.id.clone(),
+                    third_approver.id.clone(),
+                ]),
+                min_approved: 2,
+            })),
+        },
+    )
+    .unwrap();
+
+    let request = submit_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        RequestOperationInput::AddAddressBookEntry(AddAddressBookEntryOperationInput {
+            address: "f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2".to_string(),
+            address_owner: "test".to_string(),
+            address_format: "icp_account_identifier".to_string(),
+            blockchain: "icp".to_string(),
+            metadata: vec![],
+            labels: vec![],
+        }),
+    );
+
+    submit_request_approval(
+        &env,
+        first_approver.identities[0],
+        canister_ids.station,
+        request.clone(),
+        RequestApprovalStatusDTO::Approved,
+    );
+
+    let edit_user = RequestOperationInput::EditUser(EditUserOperationInput {
+        id: first_approver.id.clone(),
+        name: None,
+        identities: None,
+        groups: None,
+        status: Some(UserStatusDTO::Inactive),
+        cancel_pending_requests: None,
+    });
+    execute_request(&env, WALLET_ADMIN_USER, canister_ids.station, edit_user).unwrap();
+
+    // the approval of the now inactive user is not counted towards the quorum
+    submit_request_approval(
+        &env,
+        second_approver.identities[0],
+        canister_ids.station,
+        request.clone(),
+        RequestApprovalStatusDTO::Approved,
+    );
+    let pending_request = get_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        request.clone(),
+    );
+    match pending_request.status {
+        RequestStatusDTO::Created => (),
+        _ => panic!("Unexpected request status: {:?}", pending_request.status),
+    };
+
+    submit_request_approval(
+        &env,
+        third_approver.identities[0],
+        canister_ids.station,
+        request.clone(),
+        RequestApprovalStatusDTO::Approved,
+    );
+    let approved_request = get_request(&env, WALLET_ADMIN_USER, canister_ids.station, request);
+    match approved_request.status {
+        RequestStatusDTO::Approved
+        | RequestStatusDTO::Scheduled { .. }
+        | RequestStatusDTO::Processing { .. }
+        | RequestStatusDTO::Completed { .. } => (),
+        _ => panic!("Unexpected request status: {:?}", approved_request.status),
+    };
+}
+
+#[test]
+fn rejections_of_inactive_users_are_not_counted() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let approvers = (0..4)
+        .map(|i| add_user(&env, user_test_id(i), vec![], canister_ids.station))
+        .collect::<Vec<_>>();
+
+    // address book entries need approvals from 67% of the four approvers
+    let add_address_book_entry_policy =
+        list_request_policies(&env, canister_ids.station, WALLET_ADMIN_USER)
+            .unwrap()
+            .0
+            .unwrap()
+            .policies
+            .into_iter()
+            .find(|policy| matches!(policy.specifier, RequestSpecifierDTO::AddAddressBookEntry))
+            .unwrap();
+    edit_request_policy(
+        &env,
+        canister_ids.station,
+        WALLET_ADMIN_USER,
+        EditRequestPolicyOperationInput {
+            policy_id: add_address_book_entry_policy.id,
+            specifier: Some(RequestSpecifierDTO::AddAddressBookEntry),
+            rule: Some(RequestPolicyRuleDTO::QuorumPercentage(
+                QuorumPercentageDTO {
+                    approvers: UserSpecifierDTO::Id(
+                        approvers.iter().map(|user| user.id.clone()).collect(),
+                    ),
+                    min_approved: 67,
+                },
+            )),
+        },
+    )
+    .unwrap();
+
+    let request = submit_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        RequestOperationInput::AddAddressBookEntry(AddAddressBookEntryOperationInput {
+            address: "f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2".to_string(),
+            address_owner: "test".to_string(),
+            address_format: "icp_account_identifier".to_string(),
+            blockchain: "icp".to_string(),
+            metadata: vec![],
+            labels: vec![],
+        }),
+    );
+
+    submit_request_approval(
+        &env,
+        approvers[0].identities[0],
+        canister_ids.station,
+        request.clone(),
+        RequestApprovalStatusDTO::Rejected,
+    );
+
+    let edit_user = RequestOperationInput::EditUser(EditUserOperationInput {
+        id: approvers[0].id.clone(),
+        name: None,
+        identities: None,
+        groups: None,
+        status: Some(UserStatusDTO::Inactive),
+        cancel_pending_requests: None,
+    });
+    execute_request(&env, WALLET_ADMIN_USER, canister_ids.station, edit_user).unwrap();
+
+    // the rejection of the now inactive user is not counted, so all three active approvers are still needed
+    for approver in &approvers[1..3] {
+        submit_request_approval(
+            &env,
+            approver.identities[0],
+            canister_ids.station,
+            request.clone(),
+            RequestApprovalStatusDTO::Approved,
+        );
+        let pending_request = get_request(
+            &env,
+            WALLET_ADMIN_USER,
+            canister_ids.station,
+            request.clone(),
+        );
+        match pending_request.status {
+            RequestStatusDTO::Created => (),
+            _ => panic!("Unexpected request status: {:?}", pending_request.status),
+        };
+    }
+
+    submit_request_approval(
+        &env,
+        approvers[3].identities[0],
+        canister_ids.station,
+        request.clone(),
+        RequestApprovalStatusDTO::Approved,
+    );
+    let approved_request = get_request(&env, WALLET_ADMIN_USER, canister_ids.station, request);
+    match approved_request.status {
+        RequestStatusDTO::Approved
+        | RequestStatusDTO::Scheduled { .. }
+        | RequestStatusDTO::Processing { .. }
+        | RequestStatusDTO::Completed { .. } => (),
+        _ => panic!("Unexpected request status: {:?}", approved_request.status),
+    };
 }
