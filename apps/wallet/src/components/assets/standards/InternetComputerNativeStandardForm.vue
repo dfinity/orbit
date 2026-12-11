@@ -1,5 +1,5 @@
 <template>
-  <DiffView :before-value="currentLedgerId" :after-value="ledgerId">
+  <DiffView :before-value="diffBefore(currentLedgerId)" :after-value="ledgerId ?? null">
     <template #default="{ value, diffMode }">
       <VTextField
         :model-value="value"
@@ -9,6 +9,8 @@
             : 'metadata_ledger_canister_id'
         "
         :label="$t('pages.assets.forms.ledger_canister_id')"
+        :placeholder="value === null && props.readonly ? $t('terms.none') : undefined"
+        :persistent-placeholder="value === null && props.readonly"
         :variant="props.readonly || isLedgerIdLocked ? 'plain' : 'filled'"
         density="comfortable"
         :readonly="props.readonly || isLedgerIdLocked || diffMode === 'before'"
@@ -24,7 +26,7 @@
       />
     </template>
   </DiffView>
-  <DiffView :before-value="currentIndexId" :after-value="indexId">
+  <DiffView :before-value="diffBefore(currentIndexId)" :after-value="indexId ?? null">
     <template #default="{ value, diffMode }">
       <VTextField
         :model-value="value"
@@ -32,6 +34,8 @@
           diffMode === 'before' ? 'metadata_index_canister_id-before' : 'metadata_index_canister_id'
         "
         :label="$t('pages.assets.forms.index_canister_id')"
+        :placeholder="value === null && props.readonly ? $t('terms.none') : undefined"
+        :persistent-placeholder="value === null && props.readonly"
         :variant="props.readonly ? 'plain' : 'filled'"
         density="comfortable"
         :readonly="props.readonly || diffMode === 'before'"
@@ -92,6 +96,11 @@ const currentLedgerId = computed<string | undefined>(
 const currentIndexId = computed<string | undefined>(
   () => props.currentMetadata?.find(m => m.key === 'index_canister_id')?.value,
 );
+
+// An absent id is `null`, distinct from an empty value, so adding or removing the key shows as a
+// change.
+const diffBefore = (value: string | undefined): string | null | undefined =>
+  props.currentMetadata ? (value ?? null) : undefined;
 
 // The station rejects an edit that repoints or drops a ledger canister id that is already set, so
 // the field is only writable while the asset does not have one yet. The flag has to come from a
