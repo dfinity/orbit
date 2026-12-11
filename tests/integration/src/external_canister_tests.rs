@@ -13,21 +13,25 @@ use ic_management_canister_types::{CanisterIdRecord, CanisterStatusType};
 use orbit_essentials::api::ApiResult;
 use orbit_essentials::cmc::{SubnetFilter, SubnetSelection};
 use orbit_essentials::utils::timestamp_to_rfc3339;
-use pocket_ic::update_candid_as;
+use pocket_ic::{query_candid_as, update_candid_as, PocketIc};
 use sha2::{Digest, Sha256};
 use station_api::{
     AddRequestPolicyOperationInput, AllowDTO, AuthScopeDTO, CallExternalCanisterOperationInput,
     CallExternalCanisterResourceTargetDTO, CanisterInstallMode, CanisterMethodDTO,
-    ChangeExternalCanisterOperationInput, CreateExternalCanisterOperationInput,
-    CreateExternalCanisterOperationKindAddExistingDTO,
+    ChangeExternalCanisterOperationInput, ConfigureExternalCanisterOperationInput,
+    ConfigureExternalCanisterOperationKindDTO, ConfigureExternalCanisterSettingsInput,
+    CreateExternalCanisterOperationInput, CreateExternalCanisterOperationKindAddExistingDTO,
     CreateExternalCanisterOperationKindCreateNewDTO, CreateExternalCanisterOperationKindDTO,
     CreateRequestInput, CreateRequestResponse, EditPermissionOperationInput,
     EditUserOperationInput, ExecutionMethodResourceTargetDTO, ExternalCanisterCallPermissionDTO,
-    ExternalCanisterCallRequestPolicyRuleInput, ExternalCanisterIdDTO,
-    ExternalCanisterPermissionsCreateInput, ExternalCanisterRequestPoliciesCreateInput,
-    HealthStatus, ListRequestsInput, ListRequestsOperationTypeDTO, ListRequestsResponse,
-    PruneExternalCanisterOperationInput, PruneExternalCanisterResourceDTO, QuorumDTO,
-    RequestApprovalStatusDTO, RequestExecutionScheduleDTO, RequestOperationDTO,
+    ExternalCanisterCallRequestPolicyRuleInput, ExternalCanisterChangeCallPermissionsInput,
+    ExternalCanisterChangeCallRequestPoliciesInput, ExternalCanisterChangeRequestPolicyRuleInput,
+    ExternalCanisterDTO, ExternalCanisterIdDTO, ExternalCanisterPermissionsCreateInput,
+    ExternalCanisterPermissionsUpdateInput, ExternalCanisterRequestPoliciesCreateInput,
+    ExternalCanisterRequestPoliciesUpdateInput, GetExternalCanisterInput,
+    GetExternalCanisterResponse, HealthStatus, ListRequestsInput, ListRequestsOperationTypeDTO,
+    ListRequestsResponse, PruneExternalCanisterOperationInput, PruneExternalCanisterResourceDTO,
+    QuorumDTO, RequestApprovalStatusDTO, RequestExecutionScheduleDTO, RequestOperationDTO,
     RequestOperationInput, RequestPolicyRuleDTO, RequestSpecifierDTO, RequestStatusDTO,
     RestoreExternalCanisterOperationInput, Snapshot, SnapshotExternalCanisterOperationInput,
     UserSpecifierDTO, UserStatusDTO, ValidationMethodResourceTargetDTO,
@@ -2002,4 +2006,274 @@ fn long_running_request_does_not_delay_other_requests() {
         long_running_request,
     )
     .unwrap();
+}
+
+fn get_external_canister(
+    env: &PocketIc,
+    station_canister_id: Principal,
+    canister_id: Principal,
+) -> ExternalCanisterDTO {
+    let res: (ApiResult<GetExternalCanisterResponse>,) = query_candid_as(
+        env,
+        station_canister_id,
+        WALLET_ADMIN_USER,
+        "get_external_canister",
+        (GetExternalCanisterInput { canister_id },),
+    )
+    .unwrap();
+    res.0.unwrap().canister
+}
+
+/// Adds the test canister to the station with `noop` calls allowed and auto-approved for admins,
+/// and with an auto-approved policy for its `Change` requests.
+fn add_test_canister_for_admins(env: &PocketIc, station_canister_id: Principal) -> Principal {
+    let test_canister_id = deploy_test_canister(env, station_canister_id);
+    let admins = AllowDTO {
+        auth_scope: AuthScopeDTO::Restricted,
+        users: vec![],
+        user_groups: vec![ADMIN_GROUP_ID.hyphenated().to_string()],
+    };
+    let add_test_canister =
+        RequestOperationInput::CreateExternalCanister(CreateExternalCanisterOperationInput {
+            kind: CreateExternalCanisterOperationKindDTO::AddExisting(
+                CreateExternalCanisterOperationKindAddExistingDTO {
+                    canister_id: test_canister_id,
+                },
+            ),
+            name: "test-canister".to_string(),
+            description: None,
+            labels: None,
+            metadata: None,
+            permissions: ExternalCanisterPermissionsCreateInput {
+                read: admins.clone(),
+                change: admins.clone(),
+                calls: vec![ExternalCanisterCallPermissionDTO {
+                    allow: admins,
+                    validation_method: ValidationMethodResourceTargetDTO::No,
+                    execution_method: "noop".to_string(),
+                }],
+            },
+            request_policies: ExternalCanisterRequestPoliciesCreateInput {
+                change: vec![ExternalCanisterChangeRequestPolicyRuleInput {
+                    policy_id: None,
+                    rule: RequestPolicyRuleDTO::AutoApproved,
+                }],
+                calls: vec![ExternalCanisterCallRequestPolicyRuleInput {
+                    policy_id: None,
+                    rule: RequestPolicyRuleDTO::AutoApproved,
+                    validation_method: ValidationMethodResourceTargetDTO::No,
+                    execution_method: "noop".to_string(),
+                }],
+            },
+        });
+    execute_request(
+        env,
+        WALLET_ADMIN_USER,
+        station_canister_id,
+        add_test_canister,
+    )
+    .unwrap();
+
+    test_canister_id
+}
+
+/// Configures the test canister to be renamed, to allow `noop` calls by `user_id`, and to use
+/// `change_policy_rule` for its `Change` requests.
+fn configure_test_canister(
+    test_canister_id: Principal,
+    user_id: String,
+    change_policy_rule: RequestPolicyRuleDTO,
+) -> RequestOperationInput {
+    RequestOperationInput::ConfigureExternalCanister(ConfigureExternalCanisterOperationInput {
+        canister_id: test_canister_id,
+        kind: ConfigureExternalCanisterOperationKindDTO::Settings(
+            ConfigureExternalCanisterSettingsInput {
+                name: Some("renamed-test-canister".to_string()),
+                description: None,
+                labels: None,
+                change_metadata: None,
+                state: None,
+                permissions: Some(ExternalCanisterPermissionsUpdateInput {
+                    read: None,
+                    change: None,
+                    calls: Some(ExternalCanisterChangeCallPermissionsInput::ReplaceAllBy(
+                        vec![ExternalCanisterCallPermissionDTO {
+                            allow: AllowDTO {
+                                auth_scope: AuthScopeDTO::Restricted,
+                                users: vec![user_id],
+                                user_groups: vec![],
+                            },
+                            validation_method: ValidationMethodResourceTargetDTO::No,
+                            execution_method: "noop".to_string(),
+                        }],
+                    )),
+                }),
+                request_policies: Some(ExternalCanisterRequestPoliciesUpdateInput {
+                    change: Some(vec![ExternalCanisterChangeRequestPolicyRuleInput {
+                        policy_id: None,
+                        rule: change_policy_rule,
+                    }]),
+                    calls: None,
+                }),
+            },
+        ),
+    })
+}
+
+#[test]
+fn configure_external_canister_settings_fails_without_partial_changes() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let test_canister_id = add_test_canister_for_admins(&env, canister_ids.station);
+    let other_user = add_user(&env, user_test_id(0), vec![], canister_ids.station);
+    let initial_canister = get_external_canister(&env, canister_ids.station, test_canister_id);
+
+    // `AllowListed` passes request creation but is only compatible with `Transfer` policies,
+    // so the update fails when it is executed
+    let failed_request = execute_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        configure_test_canister(
+            test_canister_id,
+            other_user.id.clone(),
+            RequestPolicyRuleDTO::AllowListed,
+        ),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        failed_request,
+        Some(RequestStatusDTO::Failed { .. })
+    ));
+
+    let canister = get_external_canister(&env, canister_ids.station, test_canister_id);
+    assert_eq!(canister.name, initial_canister.name);
+    assert_eq!(
+        format!("{:?}", canister.permissions),
+        format!("{:?}", initial_canister.permissions)
+    );
+    // the seeded `Change` policy keeps its id and rule
+    assert_eq!(initial_canister.request_policies.change.len(), 1);
+    assert_eq!(
+        format!("{:?}", canister.request_policies),
+        format!("{:?}", initial_canister.request_policies)
+    );
+
+    // the same update with a valid `Change` policy is applied in full
+    execute_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        configure_test_canister(
+            test_canister_id,
+            other_user.id.clone(),
+            RequestPolicyRuleDTO::AutoApproved,
+        ),
+    )
+    .unwrap();
+
+    let canister = get_external_canister(&env, canister_ids.station, test_canister_id);
+    assert_eq!(canister.name, "renamed-test-canister");
+    assert_eq!(canister.permissions.calls.len(), 1);
+    assert_eq!(
+        canister.permissions.calls[0].allow.users,
+        vec![other_user.id]
+    );
+    assert_eq!(canister.request_policies.change.len(), 1);
+}
+
+#[test]
+fn configure_external_canister_settings_refuses_zero_quorum_on_creation() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let test_canister_id = add_test_canister_for_admins(&env, canister_ids.station);
+    let other_user = add_user(&env, user_test_id(0), vec![], canister_ids.station);
+    let initial_canister = get_external_canister(&env, canister_ids.station, test_canister_id);
+
+    let error = submit_request_raw(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        configure_test_canister(
+            test_canister_id,
+            other_user.id,
+            RequestPolicyRuleDTO::Quorum(QuorumDTO {
+                approvers: UserSpecifierDTO::Any,
+                min_approved: 0,
+            }),
+        ),
+    )
+    .unwrap()
+    .0
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("Quorum requires at least 1 approval"));
+
+    let canister = get_external_canister(&env, canister_ids.station, test_canister_id);
+    assert_eq!(canister.name, initial_canister.name);
+    assert_eq!(
+        format!("{:?}", canister.permissions),
+        format!("{:?}", initial_canister.permissions)
+    );
+}
+
+#[test]
+fn configure_external_canister_settings_refuses_duplicate_policy_removals() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let test_canister_id = add_test_canister_for_admins(&env, canister_ids.station);
+    let other_user = add_user(&env, user_test_id(0), vec![], canister_ids.station);
+    let initial_canister = get_external_canister(&env, canister_ids.station, test_canister_id);
+    let call_policy_id = initial_canister.request_policies.calls[0].policy_id.clone();
+
+    let RequestOperationInput::ConfigureExternalCanister(mut configure) = configure_test_canister(
+        test_canister_id,
+        other_user.id,
+        RequestPolicyRuleDTO::AutoApproved,
+    ) else {
+        unreachable!()
+    };
+    let ConfigureExternalCanisterOperationKindDTO::Settings(settings) = &mut configure.kind else {
+        unreachable!()
+    };
+    settings.request_policies = Some(ExternalCanisterRequestPoliciesUpdateInput {
+        change: None,
+        calls: Some(
+            ExternalCanisterChangeCallRequestPoliciesInput::RemoveByPolicyIds(vec![
+                call_policy_id.clone(),
+                call_policy_id,
+            ]),
+        ),
+    });
+
+    let failed_request = execute_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        RequestOperationInput::ConfigureExternalCanister(configure),
+    )
+    .unwrap_err();
+    let Some(RequestStatusDTO::Failed {
+        reason: Some(reason),
+    }) = failed_request
+    else {
+        panic!("expected a failed request, got {failed_request:?}");
+    };
+    assert!(reason.contains("is listed more than once"), "{reason}");
+
+    let canister = get_external_canister(&env, canister_ids.station, test_canister_id);
+    assert_eq!(canister.name, initial_canister.name);
+    assert_eq!(
+        format!("{:?}", canister.permissions),
+        format!("{:?}", initial_canister.permissions)
+    );
+    assert_eq!(
+        format!("{:?}", canister.request_policies),
+        format!("{:?}", initial_canister.request_policies)
+    );
 }

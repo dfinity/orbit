@@ -74,6 +74,19 @@ impl PermissionService {
         &self,
         input: EditPermissionOperationInput,
     ) -> ServiceResult<Permission> {
+        let permission = self.prepare_edited_permission(input)?;
+
+        self.permission_repository
+            .insert(permission.key(), permission.to_owned());
+
+        Ok(permission)
+    }
+
+    /// Returns the validated permission that `edit_permission` would store, without storing it.
+    pub fn prepare_edited_permission(
+        &self,
+        input: EditPermissionOperationInput,
+    ) -> ServiceResult<Permission> {
         input.resource.validate()?;
 
         let mut permission = self.get_permission(&input.resource);
@@ -89,9 +102,6 @@ impl PermissionService {
             EnsureUserGroup::id_list_exists(&user_groups)?;
             permission.allow.user_groups = user_groups;
         }
-
-        self.permission_repository
-            .insert(permission.key(), permission.to_owned());
 
         Ok(permission)
     }
