@@ -99,7 +99,7 @@ describe('EditPermissionOperation', () => {
       );
 
       expect(text(wrapper, 'edit-permission-target')).toBe(CANISTER_ID);
-      expect(text(wrapper, 'edit-permission-method')).toBe('transfer');
+      expect(text(wrapper, 'edit-permission-method')).toBe('"transfer"');
       expect(text(wrapper, 'edit-permission-validation-method')).toBe('No validation');
     },
   );
@@ -129,7 +129,7 @@ describe('EditPermissionOperation', () => {
         mode,
       );
 
-      expect(text(wrapper, 'edit-permission-validation-method')).toBe('validate_transfer');
+      expect(text(wrapper, 'edit-permission-validation-method')).toBe('"validate_transfer"');
     },
   );
 
@@ -155,8 +155,38 @@ describe('EditPermissionOperation', () => {
 
       expect(text(wrapper, 'edit-permission-target')).toBeUndefined();
       expect(text(wrapper, 'edit-permission-validation-method')).toBe(
-        `validate_transfer on canister "${CANISTER_ID}"`,
+        `"validate_transfer" on canister "${CANISTER_ID}"`,
       );
+    },
+  );
+
+  it.each(['list', 'detail'] as const)(
+    'keeps empty and label-like method names visible and distinct in %s mode',
+    async mode => {
+      const wrapper = await render(
+        {
+          ExternalCanister: {
+            Call: {
+              execution_method: {
+                ExecutionMethod: {
+                  canister_id: Principal.fromText(CANISTER_ID),
+                  method_name: '',
+                },
+              },
+              validation_method: {
+                ValidationMethod: {
+                  canister_id: Principal.fromText(CANISTER_ID),
+                  method_name: 'No validation',
+                },
+              },
+            },
+          },
+        },
+        mode,
+      );
+
+      expect(text(wrapper, 'edit-permission-method')).toBe('""');
+      expect(text(wrapper, 'edit-permission-validation-method')).toBe('"No validation"');
     },
   );
 });

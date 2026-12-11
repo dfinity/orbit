@@ -108,7 +108,10 @@ const i18n = useI18n();
 const isListMode = computed(() => props.mode === 'list');
 const resourceType = computed(() => fromResourceToResourceEnum(props.operation.input.resource));
 const targetId = computed(() => fromResourceToTargetId(props.operation.input.resource));
-const targetMethod = computed(() => fromResourceToTargetMethod(props.operation.input.resource));
+const targetMethod = computed(() => {
+  const methodName = fromResourceToTargetMethod(props.operation.input.resource);
+  return methodName === undefined ? undefined : JSON.stringify(methodName);
+});
 const validationMethod = computed(() => {
   const resource = props.operation.input.resource;
   if (!variantIs(resource, 'ExternalCanister') || !variantIs(resource.ExternalCanister, 'Call')) {
@@ -122,9 +125,9 @@ const validationMethod = computed(() => {
 
   const { canister_id, method_name } = validation.ValidationMethod;
   return canister_id.toText() === targetId.value
-    ? method_name
+    ? JSON.stringify(method_name)
     : i18n.t('external_canisters.perform_call.validation_method_item_remote', {
-        method: method_name,
+        method: JSON.stringify(method_name),
         canister: canister_id.toText(),
       });
 });
