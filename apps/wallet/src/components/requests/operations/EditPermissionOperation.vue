@@ -110,7 +110,11 @@ const resourceType = computed(() => fromResourceToResourceEnum(props.operation.i
 const targetId = computed(() => fromResourceToTargetId(props.operation.input.resource));
 const targetMethod = computed(() => {
   const methodName = fromResourceToTargetMethod(props.operation.input.resource);
-  return methodName === undefined ? undefined : JSON.stringify(methodName);
+  if (methodName === undefined) {
+    return undefined;
+  }
+
+  return methodName === '*' ? i18n.t('terms.any') : JSON.stringify(methodName);
 });
 const validationMethod = computed(() => {
   const resource = props.operation.input.resource;

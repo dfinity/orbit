@@ -189,4 +189,29 @@ describe('EditPermissionOperation', () => {
       expect(text(wrapper, 'edit-permission-validation-method')).toBe('"No validation"');
     },
   );
+
+  it.each(['list', 'detail'] as const)(
+    'shows the wildcard execution method as any method in %s mode',
+    async mode => {
+      const wrapper = await render(
+        {
+          ExternalCanister: {
+            Call: {
+              execution_method: {
+                ExecutionMethod: {
+                  canister_id: Principal.fromText(CANISTER_ID),
+                  method_name: '*',
+                },
+              },
+              validation_method: { No: null },
+            },
+          },
+        },
+        mode,
+      );
+
+      expect(text(wrapper, 'edit-permission-target')).toBe(CANISTER_ID);
+      expect(text(wrapper, 'edit-permission-method')).toBe('Any');
+    },
+  );
 });
