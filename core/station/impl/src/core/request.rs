@@ -322,38 +322,40 @@ impl<'a> RequestApprovalRightsEvaluator<'a> {
 
 impl Evaluate<bool> for RequestApprovalRightsEvaluator<'_> {
     fn evaluate(&self) -> Result<bool, EvaluateError> {
-        // The index fields carry the operation's resource keys but not the operation itself, which
-        // is only needed (and only loaded) to confirm a policy that is narrower than its key.
+        // The index fields carry the operation's resource keys but not the operation itself. It is
+        // only needed to confirm a policy that is narrower than its key, and only once that
+        // policy's rule would grant the approver rights, so it is loaded at most once and rarely.
         let mut operation: Option<Option<RequestOperation>> = None;
-        let matching_policies = self
-            .request
-            .resources
-            .iter()
-            .flat_map(|resource| REQUEST_POLICY_REPOSITORY.find_by_resource(resource.to_owned()))
-            .filter(|policy| {
-                if !policy.specifier.narrows_index() {
-                    return true;
-                }
-
-                operation
-                    .get_or_insert_with(|| {
-                        REQUEST_REPOSITORY
-                            .get(&RequestKey {
-                                id: self.request.id,
-                            })
-                            .map(|request| request.operation)
-                    })
-                    .as_ref()
-                    .is_some_and(|operation| policy.specifier.governs(operation))
-            })
-            .collect::<Vec<_>>();
+        let matching_policies =
+            self.request.resources.iter().flat_map(|resource| {
+                REQUEST_POLICY_REPOSITORY.find_by_resource(resource.to_owned())
+            });
 
         for policy in matching_policies {
-            if self.approval_rights_evaluator.evaluate((
+            if !self.approval_rights_evaluator.evaluate((
                 Arc::new(self.request.id.to_owned()),
                 Arc::new(self.approver_id),
                 Arc::new(policy.rule.to_owned()),
             ))? {
+                continue;
+            }
+
+            if !policy.specifier.narrows_index() {
+                return Ok(true);
+            }
+
+            let governs = operation
+                .get_or_insert_with(|| {
+                    REQUEST_REPOSITORY
+                        .get(&RequestKey {
+                            id: self.request.id,
+                        })
+                        .map(|request| request.operation)
+                })
+                .as_ref()
+                .is_some_and(|operation| policy.specifier.governs(operation));
+
+            if governs {
                 return Ok(true);
             }
         }
