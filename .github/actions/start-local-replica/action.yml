@@ -1,0 +1,18 @@
+name: 'Start local replica'
+description: Install Node.js, pnpm, dfx and icx-asset, then start a local replica with the system canisters
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Setup Node'
+      uses: ./.github/actions/setup-node
+    - name: 'Install dfx'
+      uses: dfinity/setup-dfx@e50c04f104ee4285ec010f10609483cf41e4d365 # main (no tags/releases published)
+    - name: 'Restore icx-asset'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cargo/bin/icx-asset
+        key: v1-${{ runner.os }}-icx-asset-0.29.0
+    - name: 'Start local replica'
+      shell: bash
+      run: dfx start --clean --system-canisters --host 127.0.0.1:4943 --background

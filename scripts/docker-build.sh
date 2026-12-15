@@ -56,23 +56,7 @@ function deterministic_build() {
   local project_name=$1
   local target=$2
 
-  # Build the canister
-  docker build --build-arg BUILD_MODE=$BUILD_MODE -t orbit-$project_name --target $target . --platform=linux/amd64
-
-  # Create a container to extract the generated artifacts
-  docker create --name orbit-$project_name-container orbit-$project_name
-
-  # Ensure the artifacts directory exists
-  mkdir -p ./artifacts/$project_name
-
-  # Copy the generated artifacts to the host
-  docker cp orbit-$project_name-container:/code/artifacts/$project_name/. ./artifacts/$project_name/
-
-  # Remove the container
-  docker rm orbit-$project_name-container
-
-  # Remove the image
-  docker rmi orbit-$project_name --force
+  docker build --build-arg BUILD_MODE=$BUILD_MODE --target export_${target#build_} --output type=local,dest=./artifacts/$project_name . --platform=linux/amd64
 
   echo "The $project_name project artifacts have been copied to the host"
 }

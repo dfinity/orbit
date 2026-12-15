@@ -111,3 +111,21 @@ RUN eval "$(fnm env)" && \
     fnm use && \
     npx nx show projects && \
     npx nx run docs-portal:create-artifacts
+
+FROM scratch AS export_upgrader
+COPY --from=build_upgrader /code/artifacts/upgrader/ /
+
+FROM scratch AS export_station
+COPY --from=build_station /code/artifacts/station/ /
+
+FROM scratch AS export_control_panel
+COPY --from=build_control_panel /code/artifacts/control-panel/ /
+
+FROM scratch AS export_wallet_dapp
+COPY --from=build_wallet_dapp /code/artifacts/wallet-dapp/ /
+
+FROM scratch AS export_marketing_dapp
+COPY --from=build_marketing_dapp /code/artifacts/marketing-dapp/ /
+
+FROM scratch AS export_docs_portal
+COPY --from=build_docs_portal /code/artifacts/docs-portal/ /
