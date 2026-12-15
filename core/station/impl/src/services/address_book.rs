@@ -99,9 +99,14 @@ impl AddressBookService {
             });
         }
 
-        retain_accessible_resources(ctx, &mut entries, |entry| {
-            Resource::AddressBook(ResourceAction::Read(ResourceId::Id(entry.id)))
-        });
+        if !Authorization::is_allowed(
+            ctx,
+            &Resource::AddressBook(ResourceAction::Read(ResourceId::Any)),
+        ) {
+            retain_accessible_resources(ctx, &mut entries, |entry| {
+                Resource::AddressBook(ResourceAction::Read(ResourceId::Id(entry.id)))
+            });
+        }
 
         Ok(paginated_items(PaginatedItemsArgs {
             offset: paginate.to_owned().and_then(|p| p.offset),
