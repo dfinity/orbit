@@ -900,6 +900,14 @@ export default {
     external_canisters: 'Canisters',
     approval_rules: 'Regras de aprovação',
   },
+  user_groups: {
+    members_removal_warning:
+      'Remover este grupo afetará o usuário {users}, que ainda é membro dele. | Remover este grupo afetará os usuários {users}, que ainda são membros dele.',
+    members_removal_warning_more:
+      'Remover este grupo afetará os usuários {users} e mais {count}, que ainda são membros dele.',
+    members_removal_warning_unknown:
+      'Remover este grupo também o removerá de todos os usuários que ainda são membros dele.',
+  },
   pages: {
     dashboard: {
       title: 'Dashboard',
@@ -1041,6 +1049,8 @@ export default {
       error_fetching_assets: 'Erro ao carregar os ativos, por favor, tente novamente.',
       forms: {
         ledger_canister_id: 'ID do canister de contabilidade',
+        ledger_canister_id_immutable:
+          'O canister de contabilidade não pode ser alterado depois de definido. Crie um novo ativo para usar outro canister.',
         index_canister_id: 'ID do canister de índice',
         decimals: 'Decimais',
       },

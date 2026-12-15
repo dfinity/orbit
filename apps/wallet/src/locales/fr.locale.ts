@@ -904,6 +904,14 @@ export default {
     external_canisters: 'Canisters',
     approval_rules: 'Règles d approbation',
   },
+  user_groups: {
+    members_removal_warning:
+      "La suppression de ce groupe affectera l'usager {users} qui en est encore membre. | La suppression de ce groupe affectera les usagers {users} qui en sont encore membres.",
+    members_removal_warning_more:
+      'La suppression de ce groupe affectera les usagers {users} et {count} autre(s) qui en sont encore membres.',
+    members_removal_warning_unknown:
+      'La suppression de ce groupe le retirera également de tous les usagers qui en sont encore membres.',
+  },
   pages: {
     dashboard: {
       title: 'Tableau de Bord',
@@ -1045,6 +1053,8 @@ export default {
       error_fetching_assets: 'Erreur lors du chargement des actifs, veuillez essayer de nouveau.',
       forms: {
         ledger_canister_id: 'ID du Canister Ledger',
+        ledger_canister_id_immutable:
+          'Le canister ledger ne peut plus être modifié une fois défini. Créez un nouvel actif pour utiliser un autre ledger.',
         index_canister_id: 'ID du Canister Index',
         decimals: 'Décimales',
       },
