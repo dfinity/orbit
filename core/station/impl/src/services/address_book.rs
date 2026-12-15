@@ -143,7 +143,6 @@ impl AddressBookService {
     pub async fn edit_entry(
         &self,
         input: EditAddressBookEntryOperationInput,
-        edited_by: Option<UUID>,
     ) -> ServiceResult<AddressBookEntry> {
         let mut entry = self.get_entry_by_id(&input.address_book_entry_id)?;
 
@@ -154,8 +153,6 @@ impl AddressBookService {
         if let Some(change_metadata) = input.change_metadata {
             entry.metadata.change(change_metadata);
         }
-
-        entry.last_modified_by = edited_by;
 
         entry.validate()?;
 
@@ -268,7 +265,7 @@ mod tests {
             )),
             labels: None,
         };
-        let result = ctx.service.edit_entry(operation, None).await;
+        let result = ctx.service.edit_entry(operation).await;
         assert!(result.is_ok());
         let updated_entry = result.unwrap();
         address_book_entry.address_owner = "test_edit".to_string();
@@ -308,7 +305,7 @@ mod tests {
             )),
             labels: None,
         };
-        let result = ctx.service.edit_entry(operation, None).await;
+        let result = ctx.service.edit_entry(operation).await;
         assert!(result.is_ok());
         let updated_entry = result.unwrap();
         address_book_entry.metadata = new_metadata_dto;
@@ -325,7 +322,7 @@ mod tests {
             change_metadata: Some(ChangeMetadata::RemoveKeys(remove_keys)),
             labels: None,
         };
-        let result = ctx.service.edit_entry(operation, None).await;
+        let result = ctx.service.edit_entry(operation).await;
         assert!(result.is_ok());
         let updated_entry = result.unwrap();
         address_book_entry.metadata = new_metadata_dto.into();

@@ -315,7 +315,10 @@ impl Match<RequestHasMetadata> for AddressBookMetadataMatcher {
                         if let Some(address_book_entry) = ADDRESS_BOOK_REPOSITORY
                             .find_by_address(asset.blockchain, transfer.input.to.clone())
                         {
-                            if address_book_entry.metadata.contains(&metadata) {
+                            // Only entries created by someone other than the requester count.
+                            if address_book_entry.created_by != Some(request.requested_by)
+                                && address_book_entry.metadata.contains(&metadata)
+                            {
                                 found = true;
                                 break;
                             }

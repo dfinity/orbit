@@ -50,7 +50,7 @@ impl AddressBookMapper {
             labels: input.labels,
             metadata: input.metadata.into(),
             last_modification_timestamp: next_time(),
-            last_modified_by: created_by,
+            created_by,
         };
 
         Ok(new_entry)

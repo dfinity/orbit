@@ -61,10 +61,7 @@ impl<'p, 'o> EditAddressBookEntryRequestExecute<'p, 'o> {
 impl Execute for EditAddressBookEntryRequestExecute<'_, '_> {
     async fn execute(&self) -> Result<RequestExecuteStage, RequestExecuteError> {
         ADDRESS_BOOK_SERVICE
-            .edit_entry(
-                self.operation.input.to_owned(),
-                Some(self.request.requested_by),
-            )
+            .edit_entry(self.operation.input.to_owned())
             .await
             .map_err(|e| RequestExecuteError::Failed {
                 reason: format!("Failed to update address book entry: {e}"),

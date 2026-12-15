@@ -564,16 +564,11 @@ impl
                                     continue;
                                 };
 
-                                // An entry the requester listed themselves is not independent
-                                // evidence that the destination is trusted: address book writes
-                                // sit at a lower approval tier than transfers by default, so
-                                // honouring them would let one user both allow-list an address
-                                // and spend to it. Entries written before this was tracked have
-                                // no author and are still honoured.
+                                // Only entries created by someone other than the requester count.
                                 let listed_independently = ADDRESS_BOOK_REPOSITORY
                                     .find_by_address(asset.blockchain, transfer.input.to.clone())
                                     .is_some_and(|entry| {
-                                        entry.last_modified_by != Some(request.requested_by)
+                                        entry.created_by != Some(request.requested_by)
                                     });
 
                                 if listed_independently {
@@ -1027,7 +1022,7 @@ mod allow_listed_tests {
         let mut entry = mock_address_book_entry();
         entry.blockchain = asset.blockchain.clone();
         entry.address = DESTINATION.to_string();
-        entry.last_modified_by = listed_by;
+        entry.created_by = listed_by;
         ADDRESS_BOOK_REPOSITORY.insert(entry.to_key(), entry);
 
         let mut request = mock_request();
@@ -1080,5 +1075,47 @@ mod allow_listed_tests {
         let request = transfer_to_listed_address(None, [2; 16]);
 
         assert_eq!(evaluate(request), EvaluationStatus::Approved);
+    }
+
+    fn evaluate_by_metadata(listed_by: Option<UUID>, requested_by: UUID) -> EvaluationStatus {
+        let request = transfer_to_listed_address(listed_by, requested_by);
+        let mut entry = ADDRESS_BOOK_REPOSITORY
+            .list()
+            .into_iter()
+            .find(|entry| entry.address == DESTINATION)
+            .expect("Listed entry not found");
+        entry.metadata = Metadata::new(
+            [("kind".to_string(), "vendor".to_string())]
+                .into_iter()
+                .collect(),
+        );
+        ADDRESS_BOOK_REPOSITORY.insert(entry.to_key(), entry);
+
+        evaluator()
+            .evaluate((
+                Arc::new(request),
+                Arc::new(RequestPolicyRule::AllowListedByMetadata(MetadataItem {
+                    key: "kind".to_string(),
+                    value: "vendor".to_string(),
+                })),
+            ))
+            .expect("Failed to evaluate AllowListedByMetadata")
+            .status
+    }
+
+    #[test]
+    fn metadata_rule_approves_an_address_listed_by_someone_else() {
+        assert_eq!(
+            evaluate_by_metadata(Some([1; 16]), [2; 16]),
+            EvaluationStatus::Approved
+        );
+    }
+
+    #[test]
+    fn metadata_rule_rejects_an_address_the_requester_listed_themselves() {
+        assert_eq!(
+            evaluate_by_metadata(Some([2; 16]), [2; 16]),
+            EvaluationStatus::Rejected
+        );
     }
 }

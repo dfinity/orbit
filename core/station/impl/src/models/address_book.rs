@@ -34,13 +34,10 @@ pub struct AddressBookEntry {
     pub labels: Vec<String>,
     /// The last time the record was updated or created.
     pub last_modification_timestamp: Timestamp,
-    /// The user that last created or edited this entry.
-    ///
-    /// `AllowListed` treats presence in the address book as approval for a transfer, so this is
-    /// used to stop the same user both listing an address and spending to it. `None` on entries
-    /// written before this field existed.
+    /// The user who requested the entry's creation. The address cannot be changed after creation,
+    /// so this is also the user who chose it. `None` for entries created before this was recorded.
     #[serde(default)]
-    pub last_modified_by: Option<UUID>,
+    pub created_by: Option<UUID>,
 }
 
 #[storable]
@@ -166,11 +163,11 @@ mod tests {
     use super::address_book_entry_test_utils::mock_address_book_entry;
     use super::*;
 
-    /// `last_modified_by` was added after entries were already in stable memory. Entries are
+    /// `created_by` was added after entries were already in stable memory. Entries are
     /// stored as CBOR, so a record written without the field must still decode, with the field
     /// defaulting to `None` rather than trapping the upgrade.
     #[test]
-    fn decodes_entries_stored_before_last_modified_by_existed() {
+    fn decodes_entries_stored_before_created_by_existed() {
         use ic_stable_structures::Storable;
 
         #[derive(serde::Serialize)]
@@ -199,7 +196,7 @@ mod tests {
         let bytes = serde_cbor::to_vec(&legacy).expect("Failed to encode legacy entry");
         let decoded = AddressBookEntry::from_bytes(std::borrow::Cow::Owned(bytes));
 
-        assert_eq!(decoded.last_modified_by, None);
+        assert_eq!(decoded.created_by, None);
         assert_eq!(decoded.address, "0x1234");
         assert_eq!(decoded.labels, vec!["counterparty".to_string()]);
         assert_eq!(decoded.last_modification_timestamp, 42);
@@ -320,7 +317,7 @@ pub mod address_book_entry_test_utils {
             blockchain: Blockchain::InternetComputer,
             metadata: Metadata::mock(),
             last_modification_timestamp: 0,
-            last_modified_by: None,
+            created_by: None,
         }
     }
 
