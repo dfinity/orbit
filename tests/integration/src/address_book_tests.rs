@@ -1,17 +1,19 @@
 use crate::interfaces::{default_account, get_icp_balance, send_icp_to_account, ICP, ICP_FEE};
 use crate::setup::{setup_new_env, WALLET_ADMIN_USER};
 use crate::utils::{
-    execute_request, get_icp_account_identifier, get_icp_asset, get_user, user_test_id,
+    add_user, execute_request, get_icp_account_identifier, get_icp_asset, get_user, user_test_id,
 };
 use crate::TestEnv;
+use candid::Principal;
 use ic_ledger_types::AccountIdentifier;
-use pocket_ic::update_candid_as;
+use pocket_ic::{update_candid_as, PocketIc};
 use station_api::{
-    AddAccountOperationInput, AddAddressBookEntryOperationInput, AllowDTO, ApiErrorDTO,
-    ChangeMetadataDTO, EditAddressBookEntryOperationInput, GetAddressBookEntryInputDTO,
-    GetAddressBookEntryResponseDTO, ListAddressBookEntriesInputDTO,
-    ListAddressBookEntriesResponseDTO, MetadataDTO, RemoveAddressBookEntryOperationInput,
-    RequestOperationDTO, RequestOperationInput, RequestPolicyRuleDTO, RequestStatusDTO,
+    AddAccountOperationInput, AddAddressBookEntryOperationInput, AddressBookEntryDTO, AllowDTO,
+    ApiErrorDTO, AuthScopeDTO, ChangeMetadataDTO, EditAddressBookEntryOperationInput,
+    EditPermissionOperationInput, GetAddressBookEntryInputDTO, GetAddressBookEntryResponseDTO,
+    ListAddressBookEntriesInputDTO, ListAddressBookEntriesResponseDTO, MetadataDTO,
+    RemoveAddressBookEntryOperationInput, RequestOperationDTO, RequestOperationInput,
+    RequestPolicyRuleDTO, RequestStatusDTO, ResourceActionDTO, ResourceDTO, ResourceIdDTO,
     TransferOperationInput,
 };
 
@@ -373,4 +375,99 @@ fn check_address_book_for_transfer() {
     // check John Doe's balance
     let new_balance = get_icp_balance(&env, john_doe_id);
     assert_eq!(new_balance, ICP);
+}
+
+fn add_address_book_entry(
+    env: &PocketIc,
+    station: Principal,
+    address_owner: &str,
+    address: &str,
+) -> AddressBookEntryDTO {
+    let operation = RequestOperationInput::AddAddressBookEntry(AddAddressBookEntryOperationInput {
+        address_owner: address_owner.to_string(),
+        address: address.to_string(),
+        address_format: "icp_account_identifier".to_string(),
+        blockchain: "icp".to_string(),
+        labels: vec![],
+        metadata: vec![],
+    });
+    let request = execute_request(env, WALLET_ADMIN_USER, station, operation).unwrap();
+    match request.operation {
+        RequestOperationDTO::AddAddressBookEntry(operation) => {
+            operation.address_book_entry.unwrap()
+        }
+        _ => panic!("unexpected request operation"),
+    }
+}
+
+fn set_address_book_read_permission(
+    env: &PocketIc,
+    station: Principal,
+    resource_id: ResourceIdDTO,
+    users: Vec<String>,
+) {
+    let operation = RequestOperationInput::EditPermission(EditPermissionOperationInput {
+        resource: ResourceDTO::AddressBook(ResourceActionDTO::Read(resource_id)),
+        auth_scope: Some(AuthScopeDTO::Restricted),
+        users: Some(users),
+        user_groups: Some(vec![]),
+    });
+    execute_request(env, WALLET_ADMIN_USER, station, operation).unwrap();
+}
+
+fn list_address_book_entries(
+    env: &PocketIc,
+    station: Principal,
+    caller: Principal,
+) -> ListAddressBookEntriesResponseDTO {
+    let input = ListAddressBookEntriesInputDTO {
+        blockchain: None,
+        labels: None,
+        addresses: None,
+        ids: None,
+        paginate: None,
+        address_formats: None,
+        search_term: None,
+    };
+    let res: (Result<ListAddressBookEntriesResponseDTO, ApiErrorDTO>,) =
+        update_candid_as(env, station, caller, "list_address_book_entries", (input,)).unwrap();
+    res.0.unwrap()
+}
+
+#[test]
+fn list_address_book_entries_returns_only_readable_entries() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+    let station = canister_ids.station;
+
+    let first_entry = add_address_book_entry(&env, station, "First Owner", "0x1111");
+    add_address_book_entry(&env, station, "Second Owner", "0x2222");
+
+    let admin = get_user(&env, WALLET_ADMIN_USER, station);
+    let other_user_identity = user_test_id(0);
+    let other_user = add_user(&env, other_user_identity, vec![], station);
+
+    set_address_book_read_permission(&env, station, ResourceIdDTO::Any, vec![admin.id]);
+    set_address_book_read_permission(
+        &env,
+        station,
+        ResourceIdDTO::Id(first_entry.id.clone()),
+        vec![other_user.id],
+    );
+
+    let other_user_list = list_address_book_entries(&env, station, other_user_identity);
+    assert_eq!(other_user_list.total, 1);
+    assert_eq!(other_user_list.next_offset, None);
+    assert_eq!(other_user_list.privileges.len(), 1);
+    let entry_ids: Vec<String> = other_user_list
+        .address_book_entries
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(entry_ids, vec![first_entry.id]);
+
+    let admin_list = list_address_book_entries(&env, station, WALLET_ADMIN_USER);
+    assert_eq!(admin_list.total, 2);
+    assert_eq!(admin_list.address_book_entries.len(), 2);
 }

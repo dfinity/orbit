@@ -2,7 +2,7 @@ use crate::{
     core::{
         authorization::Authorization,
         generate_uuid_v4,
-        utils::{paginated_items, PaginatedData, PaginatedItemsArgs},
+        utils::{paginated_items, retain_accessible_resources, PaginatedData, PaginatedItemsArgs},
         CallContext,
     },
     errors::AddressBookError,
@@ -74,11 +74,12 @@ impl AddressBookService {
         })
     }
 
-    /// Returns all address book entries for the given blockchain standard.
+    /// Returns the address book entries that match the input and that the caller can read.
     pub fn search_entries(
         &self,
         input: ListAddressBookEntriesInput,
         paginate: Option<PaginationInput>,
+        ctx: &CallContext,
     ) -> ServiceResult<PaginatedData<AddressBookEntry>> {
         let mut entries = self
             .address_book_repository
@@ -95,6 +96,15 @@ impl AddressBookService {
             entries.retain(|entry| {
                 entry.address_owner.to_lowercase().contains(&search_term)
                     || entry.address.to_lowercase().contains(&search_term)
+            });
+        }
+
+        if !Authorization::is_allowed(
+            ctx,
+            &Resource::AddressBook(ResourceAction::Read(ResourceId::Any)),
+        ) {
+            retain_accessible_resources(ctx, &mut entries, |entry| {
+                Resource::AddressBook(ResourceAction::Read(ResourceId::Id(entry.id)))
             });
         }
 
