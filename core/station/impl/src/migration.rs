@@ -1,8 +1,8 @@
 use crate::core::ic_cdk::api::trap;
 use crate::core::{read_system_info, write_system_info};
-use crate::repositories::REQUEST_POLICY_REPOSITORY;
+use crate::repositories::request_policy::{RequestPolicyRepository, REQUEST_POLICY_REPOSITORY};
 use crate::STABLE_MEMORY_VERSION;
-use orbit_essentials::repository::{IndexedRepository, Repository};
+use orbit_essentials::repository::{IndexedRepository, StableDb};
 
 /// Handles stable memory schema migrations for the station canister.
 ///
@@ -61,15 +61,15 @@ fn post_run() {
 /// The index is derived from `RequestSpecifier::to_resources()` and is written once, when a policy
 /// is inserted. Entries written before that mapping is corrected keep pointing at the old keys, so
 /// correcting the mapping alone would leave existing policies matching the wrong operations. This
-/// is idempotent and cheap relative to the number of stored policies.
+/// is idempotent and reads the policies one at a time, so the full set is never held in memory.
 fn rebuild_request_policy_resource_index() {
-    let policies = REQUEST_POLICY_REPOSITORY.list();
-
     REQUEST_POLICY_REPOSITORY.clear_indexes();
 
-    for policy in &policies {
-        REQUEST_POLICY_REPOSITORY.add_entry_indexes(policy);
-    }
+    RequestPolicyRepository::with_db(|db| {
+        for (_, policy) in db.iter() {
+            REQUEST_POLICY_REPOSITORY.add_entry_indexes(&policy);
+        }
+    });
 }
 
 /// The migration to apply to the station canister stable memory.
