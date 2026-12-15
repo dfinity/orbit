@@ -41,9 +41,16 @@ jobs:
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
       - name: 'Restore Rust build cache'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          shared-key: test-rust
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-test-rust-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-test-rust-
       - name: 'Test cargo crates'
         run: cargo test --locked --workspace --exclude integration-tests
   test-node:
@@ -87,9 +94,16 @@ jobs:
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
       - name: 'Restore Rust build cache'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          shared-key: wasm-${{ matrix.canister }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-wasm-${{ matrix.canister }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-wasm-${{ matrix.canister }}-
       - name: 'Build Package'
         run: ./scripts/generate-wasm.sh ${{ matrix.crate }}
       - name: 'Prepare artifacts'
@@ -182,13 +196,18 @@ jobs:
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
       - name: 'Restore Rust build cache'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          shared-key: integration-tests
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-integration-tests-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-integration-tests-
       - name: 'Install nextest'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: nextest@0.9.154
+        uses: ./.github/actions/install-nextest
       - name: 'Build test archive'
         run: cargo nextest archive --locked --package integration-tests --archive-file integration-tests.tar.zst
       - name: 'Upload test archive'
@@ -255,9 +274,7 @@ jobs:
         with:
           name: integration-tests-archive
       - name: 'Install nextest'
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: nextest@0.9.154
+        uses: ./.github/actions/install-nextest
       - name: 'Prepare test environment'
         run: |
           POCKET_IC_SERVER_VERSION=$(grep -oP '^POCKET_IC_SERVER_VERSION="\K[^"]+' scripts/run-integration-tests.sh)

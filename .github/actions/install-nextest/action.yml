@@ -1,0 +1,17 @@
+name: 'Install nextest'
+description: Install the pinned cargo-nextest release, checked against its SHA-256 digest
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Install nextest'
+      shell: bash
+      env:
+        NEXTEST_VERSION: '0.9.154'
+        NEXTEST_SHA256: '4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31'
+      run: |
+        archive="cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+        curl -sfL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/$archive"
+        echo "${NEXTEST_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+        mkdir -p "$HOME/.cargo/bin"
+        tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.cargo/bin"
