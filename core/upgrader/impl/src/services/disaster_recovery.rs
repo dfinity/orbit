@@ -845,11 +845,8 @@ mod tests {
 
     #[tokio::test]
     async fn install_code_footprint_includes_module_delivery() {
-        // A member submitting a chunked install that copies another member's
-        // declared wasm hash but sources the module from a different store must
-        // not match that member's footprint. Before the delivery was part of the
-        // footprint, the two requests collided and a single member could ride an
-        // honest recovery to run their own request.
+        // Requests with the same declared hash but a different module delivery
+        // are different requests.
         let dr = DisasterRecoveryService {
             installer: Arc::new(TestInstaller::default()),
             storage: Default::default(),
@@ -875,7 +872,7 @@ mod tests {
         );
 
         // Second member: same install_mode, arg, and declared hash, but a chunked
-        // delivery pointing at a store of their choosing.
+        // delivery from another store.
         dr.request_recovery(
             Principal::from_slice(&[2; 29]),
             upgrader_api::RequestDisasterRecoveryInput::InstallCode(
@@ -884,7 +881,7 @@ mod tests {
                     module: vec![0xDE, 0xAD],
                     module_extra_chunks: Some(WasmModuleExtraChunks {
                         store_canister: Principal::from_slice(&[42; 29]),
-                        extra_chunks_key: "attacker".to_string(),
+                        extra_chunks_key: "other".to_string(),
                         wasm_module_hash: official_hash,
                     }),
                     install_mode: upgrader_api::InstallMode::Reinstall,
@@ -921,6 +918,49 @@ mod tests {
                 ),
             );
         }
+        assert!(matches!(
+            dr.evaluate_requests(),
+            RecoveryEvaluationResult::Met(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn install_code_footprint_includes_the_first_chunk() {
+        // Two chunked requests with the same store, key and declared hash but a
+        // different first chunk install different modules.
+        let dr = DisasterRecoveryService {
+            installer: Arc::new(TestInstaller::default()),
+            storage: Default::default(),
+            logger: Default::default(),
+        };
+        dr.set_committee(mock_committee())
+            .expect("Failed to set committee");
+
+        let chunked_install = |first_chunk: Vec<u8>| {
+            upgrader_api::RequestDisasterRecoveryInput::InstallCode(
+                upgrader_api::RequestDisasterRecoveryInstallCodeInput {
+                    arg: vec![7],
+                    module: first_chunk,
+                    module_extra_chunks: Some(WasmModuleExtraChunks {
+                        store_canister: Principal::from_slice(&[42; 29]),
+                        extra_chunks_key: "shared".to_string(),
+                        wasm_module_hash: sha256_hash(&[0xCA, 0xFE]),
+                    }),
+                    install_mode: upgrader_api::InstallMode::Reinstall,
+                },
+            )
+        };
+
+        dr.request_recovery(Principal::from_slice(&[1; 29]), chunked_install(vec![0xCA]));
+        dr.request_recovery(Principal::from_slice(&[2; 29]), chunked_install(vec![0xDE]));
+
+        assert!(matches!(
+            dr.evaluate_requests(),
+            RecoveryEvaluationResult::Unmet
+        ));
+
+        dr.request_recovery(Principal::from_slice(&[3; 29]), chunked_install(vec![0xCA]));
+
         assert!(matches!(
             dr.evaluate_requests(),
             RecoveryEvaluationResult::Met(_)
