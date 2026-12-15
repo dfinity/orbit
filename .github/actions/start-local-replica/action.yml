@@ -1,11 +1,13 @@
 name: 'Start local replica'
-description: Install Node.js, pnpm, dfx and icx-asset, then start a local replica with the system canisters
+description: Install Node.js, pnpm, sccache, dfx and icx-asset, then start a local replica with the system canisters
 
 runs:
   using: 'composite'
   steps:
     - name: 'Setup Node'
       uses: ./.github/actions/setup-node
+    - name: 'Run sccache-cache'
+      uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
     - name: 'Install dfx'
       uses: dfinity/setup-dfx@e50c04f104ee4285ec010f10609483cf41e4d365 # main (no tags/releases published)
     - name: 'Restore icx-asset'
