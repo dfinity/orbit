@@ -134,9 +134,7 @@ impl UserService {
     /// Charges one deployment against the global and per-user daily quotas.
     ///
     /// Must be called before any cycles are spent. Creating and funding a station is irreversible,
-    /// so a deployment that fails afterwards has still consumed real cycles and must consume quota
-    /// too; charging only on success let a caller force a post-spend failure and drain the
-    /// canister's balance without ever advancing either counter.
+    /// so a deployment that fails afterwards has still spent cycles and counts against the quota.
     pub fn consume_deploy_quota(&self, user_id: &UserId, ctx: &CallContext) -> ServiceResult<()> {
         let mut user = self.get_user(user_id, ctx)?;
         let mut config = canister_config().ok_or(DeployError::Failed {

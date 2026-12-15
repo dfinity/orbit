@@ -590,6 +590,19 @@ fn insufficient_control_panel_cycles() {
                     canister_ids.control_panel
                 )
             );
+            // the failed deployment still counts against the user's daily quota
+            let can_deploy: (ApiResult<CanDeployStationResponse>,) = update_candid_as(
+                &env,
+                canister_ids.control_panel,
+                user_id,
+                "can_deploy_station",
+                ((),),
+            )
+            .unwrap();
+            assert!(matches!(
+                can_deploy.0.unwrap(),
+                CanDeployStationResponse::Allowed(1)
+            ));
             let station_status = env
                 .canister_status(canister_ids.control_panel, Some(controller_test_id()))
                 .unwrap();
