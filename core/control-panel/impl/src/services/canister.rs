@@ -9,14 +9,17 @@ use canfund::manager::RegisterOpts;
 use canfund::operations::fetch::{FetchCyclesBalance, FetchCyclesBalanceFromPrometheusMetrics};
 use canfund::FundManager;
 use control_panel_api::UploadCanisterModulesInput;
+use futures::channel::oneshot;
+use futures::future::{select, Either};
 use ic_cdk::api::call::RejectionCode;
 use ic_cdk::api::management_canister::main::CanisterId;
 use lazy_static::lazy_static;
 use orbit_essentials::api::ServiceResult;
 use orbit_essentials::repository::Repository;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 lazy_static! {
     pub static ref CANISTER_SERVICE: Arc<CanisterService> =
@@ -28,20 +31,18 @@ thread_local! {
     pub static FUND_MANAGER: RefCell<FundManager> = RefCell::new(FundManager::new());
 }
 
-/// Upper bound on a station's self-reported cycles balance.
+/// Upper bound on a station's reported cycles balance, far above what any station holds.
 ///
-/// The balance is read from the station's own `/metrics`, so it is chosen by whoever controls that
-/// station's code. canfund derives a consumption rate from consecutive readings as
-/// `(previous - current) * 1_000_000_000 / elapsed`, and that multiplication is not saturating.
-/// Keeping every accepted reading at or below this bound keeps the product inside `u128` for any
-/// pair of readings, so a crafted balance cannot trap the shared monitoring round.
-const MAX_REPORTED_STATION_CYCLES: u128 = u128::MAX / 1_000_000_000;
+/// canfund derives a consumption rate from consecutive readings as
+/// `(previous - current) * 1_000_000_000 / elapsed_ns` and keeps a `u64` sum of those rates. With
+/// readings at or below this bound, the product fits in `u128`, and for rounds at least a second
+/// apart each rate is at most this bound, so a history of up to 100 rates fits in `u64`.
+const MAX_REPORTED_STATION_CYCLES: u128 = 100_000_000_000_000_000;
 
-/// Rejects self-reported cycles balances large enough to break the arithmetic canfund performs on
-/// them.
+/// Rejects reported cycles balances above `MAX_REPORTED_STATION_CYCLES`.
 ///
-/// A rejected reading is surfaced as a fetch failure, which canfund already records per canister
-/// without aborting the round, so one misbehaving station cannot stop the rest being funded.
+/// A rejected reading is returned as a fetch failure, which canfund records for that canister
+/// and the rest of the round continues.
 struct BoundedCyclesFetcher<T: FetchCyclesBalance> {
     inner: T,
 }
@@ -61,7 +62,7 @@ impl<T: FetchCyclesBalance> FetchCyclesBalance for BoundedCyclesFetcher<T> {
             return Err(CanfundError::MetricsHttpRequestFailed {
                 code: RejectionCode::CanisterError,
                 reason: format!(
-                    "canister {canister_id} reported an implausible cycles balance of {cycles}"
+                    "canister {canister_id} reported a cycles balance of {cycles}, above the accepted maximum"
                 ),
             });
         }
@@ -70,107 +71,70 @@ impl<T: FetchCyclesBalance> FetchCyclesBalance for BoundedCyclesFetcher<T> {
     }
 }
 
-/// How stale a cached reading may be before it stops being usable.
-///
-/// The monitoring round runs daily, so a reading is normally about a day old by the time it is
-/// used. This allows one missed refresh before a station stops being funded on old data.
-const MAX_CACHED_BALANCE_AGE_NS: u64 = 3 * 24 * 60 * 60 * 1_000_000_000;
-
-#[derive(Clone)]
-struct CachedBalance {
-    cycles: u128,
-    fetched_at: u64,
-}
-
-impl CachedBalance {
-    fn is_usable_at(&self, now: u64) -> bool {
-        now.saturating_sub(self.fetched_at) <= MAX_CACHED_BALANCE_AGE_NS
-    }
-}
+/// How long the monitoring round waits for one canister's balance.
+const BALANCE_FETCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 thread_local! {
-    /// Last successfully read balance per monitored canister.
-    static CYCLES_BALANCE_CACHE: RefCell<HashMap<CanisterId, CachedBalance>> =
-        RefCell::new(HashMap::new());
-
-    /// Canisters with a refresh already in flight. A canister that never replies stays here, which
-    /// is what stops the round from opening a new call to it every day.
-    static REFRESHES_IN_FLIGHT: RefCell<HashSet<CanisterId>> = RefCell::new(HashSet::new());
+    /// Canisters whose balance request has not returned yet.
+    static FETCHES_IN_FLIGHT: RefCell<HashSet<CanisterId>> = RefCell::new(HashSet::new());
 }
 
-/// Serves balances from a local cache and refreshes them out of band.
+/// Bounds how long the monitoring round waits for each balance.
 ///
-/// The monitoring round awaits every registered canister's fetch inside one `join_all` while
-/// holding the process lock, so a canister that accepts the call and never replies stalls the
-/// round forever and the lock is never released. Nothing on the platform gets funded again.
-///
-/// Reading a balance is decoupled from the round instead: the fetch returns immediately from
-/// cache and the actual call happens in a spawned task. A canister that never replies only ever
-/// starves its own cache entry, and every other canister is funded as normal.
-struct CachedCyclesFetcher {
+/// The request runs in its own task, and the round waits for its result for at most
+/// `BALANCE_FETCH_TIMEOUT`. A canister whose previous request has not returned gets no new one
+/// and is reported as a fetch failure for this round.
+struct TimeBoundedCyclesFetcher {
     inner: Arc<dyn FetchCyclesBalance>,
 }
 
-impl CachedCyclesFetcher {
+impl TimeBoundedCyclesFetcher {
     fn new(inner: Arc<dyn FetchCyclesBalance>) -> Self {
         Self { inner }
     }
+}
 
-    fn spawn_refresh(&self, canister_id: CanisterId) {
-        let already_running =
-            REFRESHES_IN_FLIGHT.with(|running| !running.borrow_mut().insert(canister_id));
-
-        if already_running {
-            return;
-        }
-
-        let inner = Arc::clone(&self.inner);
-
-        crate::core::ic_cdk::spawn(async move {
-            let fetched = inner.fetch_cycles_balance(canister_id).await;
-
-            REFRESHES_IN_FLIGHT.with(|running| {
-                running.borrow_mut().remove(&canister_id);
-            });
-
-            match fetched {
-                Ok(cycles) => CYCLES_BALANCE_CACHE.with(|cache| {
-                    cache.borrow_mut().insert(
-                        canister_id,
-                        CachedBalance {
-                            cycles,
-                            fetched_at: time(),
-                        },
-                    );
-                }),
-                Err(err) => print(format!(
-                    "Failed to refresh the cycles balance of {canister_id}: {err}"
-                )),
-            }
-        });
+fn fetch_failed(canister_id: CanisterId, reason: &str) -> CanfundError {
+    CanfundError::MetricsHttpRequestFailed {
+        code: RejectionCode::CanisterError,
+        reason: format!("cycles balance of canister {canister_id}: {reason}"),
     }
 }
 
 #[async_trait::async_trait]
-impl FetchCyclesBalance for CachedCyclesFetcher {
+impl FetchCyclesBalance for TimeBoundedCyclesFetcher {
     async fn fetch_cycles_balance(&self, canister_id: CanisterId) -> Result<u128, CanfundError> {
-        self.spawn_refresh(canister_id);
-
-        let cached = CYCLES_BALANCE_CACHE
-            .with(|cache| cache.borrow().get(&canister_id).cloned())
-            .ok_or_else(|| CanfundError::MetricsHttpRequestFailed {
-                code: RejectionCode::CanisterError,
-                reason: format!("no cycles balance recorded yet for canister {canister_id}"),
-            })?;
-
-        if !cached.is_usable_at(time()) {
-            return Err(CanfundError::MetricsHttpRequestFailed {
-                code: RejectionCode::CanisterError,
-                reason: format!("cycles balance for canister {canister_id} is stale"),
-            });
+        let newly_in_flight =
+            FETCHES_IN_FLIGHT.with(|in_flight| in_flight.borrow_mut().insert(canister_id));
+        if !newly_in_flight {
+            return Err(fetch_failed(
+                canister_id,
+                "the previous request has not returned",
+            ));
         }
 
-        Ok(cached.cycles)
+        let (result_sender, result_receiver) = oneshot::channel();
+        let inner = Arc::clone(&self.inner);
+        crate::core::ic_cdk::spawn(async move {
+            let result = inner.fetch_cycles_balance(canister_id).await;
+            FETCHES_IN_FLIGHT.with(|in_flight| {
+                in_flight.borrow_mut().remove(&canister_id);
+            });
+            let _ = result_sender.send(result);
+        });
+
+        let (timeout_sender, timeout_receiver) = oneshot::channel::<()>();
+        let timer_id = ic_cdk_timers::set_timer(BALANCE_FETCH_TIMEOUT, move || {
+            let _ = timeout_sender.send(());
+        });
+
+        match select(result_receiver, timeout_receiver).await {
+            Either::Left((result, _)) => {
+                ic_cdk_timers::clear_timer(timer_id);
+                result.unwrap_or_else(|_| Err(fetch_failed(canister_id, "the request was dropped")))
+            }
+            Either::Right(_) => Err(fetch_failed(canister_id, "no reply within the timeout")),
+        }
     }
 }
 
@@ -231,9 +195,7 @@ impl CanisterService {
     }
 
     pub fn create_station_cycles_fetcher(&self) -> Arc<dyn FetchCyclesBalance> {
-        // Bounded rejects an implausible reading before it is cached; cached keeps a station that
-        // never replies from stalling the shared monitoring round.
-        Arc::new(CachedCyclesFetcher::new(Arc::new(
+        Arc::new(TimeBoundedCyclesFetcher::new(Arc::new(
             BoundedCyclesFetcher::new(FetchCyclesBalanceFromPrometheusMetrics::new(
                 "/metrics".to_string(),
                 "station_canister_cycles_balance".to_string(),
@@ -346,73 +308,28 @@ mod bounded_cycles_fetcher_tests {
             .is_err());
     }
 
-    /// The bound has to be tight enough that the largest difference between two accepted readings
-    /// still survives the `* 1_000_000_000` canfund applies to it.
     #[test]
     fn bound_keeps_the_consumption_rate_arithmetic_in_range() {
-        assert!(MAX_REPORTED_STATION_CYCLES
-            .checked_mul(1_000_000_000)
-            .is_some());
+        let largest_product = MAX_REPORTED_STATION_CYCLES.checked_mul(1_000_000_000);
+        assert!(largest_product.is_some());
+
+        // A rate over at least one second is at most the bound; 100 of them fit in canfund's u64 sum.
+        let largest_rate = largest_product.unwrap() / 1_000_000_000;
+        assert!(largest_rate * 100 <= u64::MAX as u128);
     }
 
-    /// A canister with no reading yet must not be funded on invented data.
     #[tokio::test]
-    async fn reports_a_failure_when_nothing_has_been_read_yet() {
-        let canister_id = CanisterId::from_slice(&[9; 29]);
-        CYCLES_BALANCE_CACHE.with(|cache| cache.borrow_mut().remove(&canister_id));
+    async fn does_not_start_a_second_request_while_one_is_in_flight() {
+        let canister_id = CanisterId::from_slice(&[12; 29]);
+        FETCHES_IN_FLIGHT.with(|in_flight| {
+            in_flight.borrow_mut().insert(canister_id);
+        });
 
-        let fetcher = CachedCyclesFetcher::new(Arc::new(StubFetcher(1_000)));
+        let fetcher = TimeBoundedCyclesFetcher::new(Arc::new(StubFetcher(1_000)));
 
         assert!(fetcher.fetch_cycles_balance(canister_id).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn serves_a_fresh_cached_reading() {
-        let canister_id = CanisterId::from_slice(&[10; 29]);
-        CYCLES_BALANCE_CACHE.with(|cache| {
-            cache.borrow_mut().insert(
-                canister_id,
-                CachedBalance {
-                    cycles: 700_000_000_000,
-                    fetched_at: time(),
-                },
-            );
-        });
-
-        let fetcher = CachedCyclesFetcher::new(Arc::new(StubFetcher(1_000)));
-
         assert_eq!(
-            fetcher.fetch_cycles_balance(canister_id).await.unwrap(),
-            700_000_000_000
-        );
-    }
-
-    /// A canister that stops replying goes stale rather than being funded forever on an old value.
-    #[test]
-    fn a_cached_reading_expires_once_it_passes_the_maximum_age() {
-        let reading = CachedBalance {
-            cycles: 700_000_000_000,
-            fetched_at: 1_000,
-        };
-
-        assert!(reading.is_usable_at(1_000));
-        assert!(reading.is_usable_at(1_000 + MAX_CACHED_BALANCE_AGE_NS));
-        assert!(!reading.is_usable_at(1_000 + MAX_CACHED_BALANCE_AGE_NS + 1));
-    }
-
-    /// Without this, a canister that never replies would accumulate one open call per round.
-    #[test]
-    fn does_not_start_a_second_refresh_while_one_is_in_flight() {
-        let canister_id = CanisterId::from_slice(&[12; 29]);
-        REFRESHES_IN_FLIGHT.with(|running| {
-            running.borrow_mut().insert(canister_id);
-        });
-
-        let fetcher = CachedCyclesFetcher::new(Arc::new(StubFetcher(1_000)));
-        fetcher.spawn_refresh(canister_id);
-
-        assert_eq!(
-            REFRESHES_IN_FLIGHT.with(|running| running.borrow().len()),
+            FETCHES_IN_FLIGHT.with(|in_flight| in_flight.borrow().len()),
             1
         );
     }
