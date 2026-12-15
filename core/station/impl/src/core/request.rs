@@ -8,7 +8,8 @@ use crate::{
             RequestPolicyRuleResult,
         },
         request_specifier::{Match, UserInvolvedInPolicyRuleForRequestResource, UserSpecifier},
-        EvaluationStatus, NamedRuleKey, Request, RequestId, User, UserId, UserStatus,
+        EvaluationStatus, NamedRuleKey, Request, RequestId, RequestKey, RequestOperation,
+        RequestPolicy, User, UserId, UserStatus,
     },
     repositories::{
         request_policy::REQUEST_POLICY_REPOSITORY, NAMED_RULE_REPOSITORY, REQUEST_REPOSITORY,
@@ -19,6 +20,20 @@ use anyhow::Context;
 use orbit_essentials::{repository::Repository, types::UUID};
 use std::{collections::HashSet, sync::Arc};
 use uuid::Uuid;
+
+/// Finds the policies that govern `operation`.
+///
+/// Policies are selected through the resource index by the keys the operation emits, then
+/// narrowed for specifiers that are finer than the key they are filed under (see
+/// `RequestSpecifier::narrows_index`).
+pub fn find_governing_policies(operation: &RequestOperation) -> Vec<RequestPolicy> {
+    operation
+        .to_resources()
+        .iter()
+        .flat_map(|resource| REQUEST_POLICY_REPOSITORY.find_by_resource(resource.to_owned()))
+        .filter(|policy| policy.specifier.governs(operation))
+        .collect()
+}
 
 pub struct RequestEvaluator {
     pub policy_rule_evaluator: Arc<dyn EvaluateRequestPolicyRule<RequestPolicyRuleResult>>,
@@ -39,13 +54,7 @@ impl RequestEvaluator {
 
 impl Evaluate<RequestEvaluationResult> for RequestEvaluator {
     fn evaluate(&self) -> Result<RequestEvaluationResult, EvaluateError> {
-        let matching_policies = self
-            .request
-            .operation
-            .to_resources()
-            .iter()
-            .flat_map(|resource| REQUEST_POLICY_REPOSITORY.find_by_resource(resource.to_owned()))
-            .collect::<Vec<_>>();
+        let matching_policies = find_governing_policies(&self.request.operation);
 
         if matching_policies.is_empty() {
             // Since requests handle security critical operations, we want to reject them by default if
@@ -141,13 +150,7 @@ impl Evaluate<HashSet<UUID>> for RequestPossibleApproversFinder<'_> {
     fn evaluate(&self) -> Result<HashSet<UUID>, EvaluateError> {
         let mut possible_approvers = HashSet::new();
         let mut matching_groups = HashSet::new();
-        let matching_policies = self
-            .request
-            .operation
-            .to_resources()
-            .iter()
-            .flat_map(|resource| REQUEST_POLICY_REPOSITORY.find_by_resource(resource.to_owned()))
-            .collect::<Vec<_>>();
+        let matching_policies = find_governing_policies(&self.request.operation);
 
         for policy in matching_policies {
             let result = self.possible_approvers_policy_rule_evaluator.evaluate((
@@ -319,11 +322,30 @@ impl<'a> RequestApprovalRightsEvaluator<'a> {
 
 impl Evaluate<bool> for RequestApprovalRightsEvaluator<'_> {
     fn evaluate(&self) -> Result<bool, EvaluateError> {
+        // The index fields carry the operation's resource keys but not the operation itself, which
+        // is only needed (and only loaded) to confirm a policy that is narrower than its key.
+        let mut operation: Option<Option<RequestOperation>> = None;
         let matching_policies = self
             .request
             .resources
             .iter()
             .flat_map(|resource| REQUEST_POLICY_REPOSITORY.find_by_resource(resource.to_owned()))
+            .filter(|policy| {
+                if !policy.specifier.narrows_index() {
+                    return true;
+                }
+
+                operation
+                    .get_or_insert_with(|| {
+                        REQUEST_REPOSITORY
+                            .get(&RequestKey {
+                                id: self.request.id,
+                            })
+                            .map(|request| request.operation)
+                    })
+                    .as_ref()
+                    .is_some_and(|operation| policy.specifier.governs(operation))
+            })
             .collect::<Vec<_>>();
 
         for policy in matching_policies {
@@ -432,13 +454,14 @@ mod tests {
         models::{
             request_approval_test_utils::{mock_approved_with_user, mock_rejected_with_user},
             request_policy_test_utils::mock_request_policy,
-            request_specifier::RequestSpecifier,
+            request_specifier::{RequestSpecifier, ResourceSpecifier},
             request_test_utils::mock_request,
-            resource::ResourceIds,
+            resource::{AccountResourceAction, Resource, ResourceId, ResourceIds},
             user_test_utils::{self, mock_user},
             Account, AccountKey, AddUserGroupOperation, AddUserGroupOperationInput,
-            EvaluatedRequestPolicyRule, Metadata, MetadataItem, Percentage, RequestOperation,
-            RequestPolicy, RequestStatus, ADMIN_GROUP_ID,
+            EditPermissionOperation, EditPermissionOperationInput, EvaluatedRequestPolicyRule,
+            Metadata, MetadataItem, Percentage, RequestOperation, RequestPolicy, RequestStatus,
+            ADMIN_GROUP_ID,
         },
         repositories::{
             request_policy::REQUEST_POLICY_REPOSITORY, ACCOUNT_REPOSITORY,
@@ -853,5 +876,76 @@ mod tests {
                 ])
             }
         );
+    }
+
+    fn edit_permission_on(account_id: [u8; 16]) -> RequestOperation {
+        RequestOperation::EditPermission(EditPermissionOperation {
+            input: EditPermissionOperationInput {
+                resource: Resource::Account(AccountResourceAction::Transfer(ResourceId::Id(
+                    account_id,
+                ))),
+                auth_scope: None,
+                users: None,
+                user_groups: None,
+            },
+        })
+    }
+
+    fn edit_permission_specifier_for(account_id: [u8; 16]) -> RequestSpecifier {
+        RequestSpecifier::EditPermission(ResourceSpecifier::Resource(Resource::Account(
+            AccountResourceAction::Transfer(ResourceId::Id(account_id)),
+        )))
+    }
+
+    #[tokio::test]
+    async fn granular_edit_permission_policy_only_governs_its_target_resource() {
+        let mut policy = mock_request_policy();
+        policy.specifier = edit_permission_specifier_for([1; 16]);
+        policy.rule = RequestPolicyRule::AutoApproved;
+        REQUEST_POLICY_REPOSITORY.insert(policy.id, policy.clone());
+
+        let governing = find_governing_policies(&edit_permission_on([1; 16]));
+        assert_eq!(governing, vec![policy]);
+
+        // A permission change on any other resource is not governed by it and, with no other
+        // policy in place, is rejected rather than auto-approved.
+        let mut request = mock_request();
+        request.operation = edit_permission_on([2; 16]);
+        REQUEST_REPOSITORY.insert(request.to_key(), request.clone());
+
+        assert!(find_governing_policies(&request.operation).is_empty());
+
+        let result = RequestEvaluator {
+            request,
+            policy_rule_evaluator: REQUEST_POLICY_RULE_EVALUATOR.to_owned(),
+        }
+        .evaluate()
+        .unwrap();
+
+        assert_eq!(result.status, EvaluationStatus::Rejected);
+    }
+
+    #[tokio::test]
+    async fn granular_edit_permission_policy_only_grants_approval_rights_for_its_target() {
+        let approver = user_test_utils::add_user(&[3; 16]);
+
+        let mut policy = mock_request_policy();
+        policy.specifier = edit_permission_specifier_for([1; 16]);
+        policy.rule = RequestPolicyRule::Quorum(UserSpecifier::Id(vec![approver.id]), 1);
+        REQUEST_POLICY_REPOSITORY.insert(policy.id, policy);
+
+        let mut targeted = mock_request();
+        targeted.status = RequestStatus::Created;
+        targeted.approvals = vec![];
+        targeted.operation = edit_permission_on([1; 16]);
+        REQUEST_REPOSITORY.insert(targeted.to_key(), targeted.clone());
+
+        let mut untargeted = targeted.clone();
+        untargeted.id = [4; 16];
+        untargeted.operation = edit_permission_on([2; 16]);
+        REQUEST_REPOSITORY.insert(untargeted.to_key(), untargeted.clone());
+
+        assert!(targeted.can_approve(&approver.id));
+        assert!(!untargeted.can_approve(&approver.id));
     }
 }

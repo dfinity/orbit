@@ -7,7 +7,7 @@ use crate::models::{
         ResourceAction, ResourceId, ResourceIds, SystemResourceAction, UserResourceAction,
     },
     EvaluatedRequestPolicyRule, EvaluationStatus, Percentage, RequestEvaluationResult,
-    RequestPolicy, RequestPolicyCallerPrivileges, RequestPolicyRuleResult,
+    RequestOperation, RequestPolicy, RequestPolicyCallerPrivileges, RequestPolicyRuleResult,
 };
 use station_api::{
     EvaluatedRequestPolicyRuleDTO, EvaluationStatusDTO, QuorumDTO, QuorumPercentageDTO,
@@ -399,6 +399,35 @@ impl From<RequestPolicyCallerPrivileges> for station_api::RequestPolicyCallerPri
 }
 
 impl RequestSpecifier {
+    /// Whether this specifier is narrower than the resource index keys it is filed under.
+    ///
+    /// Such a policy is selected by the index for operations it does not govern, so every
+    /// lookup through the index must confirm the match with [`RequestSpecifier::governs`].
+    pub fn narrows_index(&self) -> bool {
+        matches!(
+            self,
+            RequestSpecifier::EditPermission(ResourceSpecifier::Resource(_))
+        )
+    }
+
+    /// Whether a policy with this specifier governs `operation`.
+    ///
+    /// The resource index only answers "does the operation emit one of the keys this policy is
+    /// filed under". That is exact for every specifier except those reported by
+    /// [`RequestSpecifier::narrows_index`], which are filed under a coarser key and must be
+    /// checked against the operation itself.
+    pub fn governs(&self, operation: &RequestOperation) -> bool {
+        match self {
+            RequestSpecifier::EditPermission(ResourceSpecifier::Resource(target)) => {
+                match operation {
+                    RequestOperation::EditPermission(op) => op.input.resource == *target,
+                    _ => false,
+                }
+            }
+            _ => true,
+        }
+    }
+
     pub fn to_resources(&self) -> Vec<Resource> {
         match self {
             RequestSpecifier::AddAccount => vec![Resource::Account(AccountResourceAction::Create)],
@@ -425,9 +454,7 @@ impl RequestSpecifier {
                 }
                 ResourceIds::Ids(ids) => ids
                     .iter()
-                    .map(|id| {
-                        Resource::Account(AccountResourceAction::Transfer(ResourceId::Id(*id)))
-                    })
+                    .map(|id| Resource::User(UserResourceAction::Update(ResourceId::Id(*id))))
                     .collect::<_>(),
             },
 
@@ -489,6 +516,8 @@ impl RequestSpecifier {
             // granular form under its target resource put it in the same bucket as that
             // resource's own operations, where OR-combined evaluation turned a
             // permission-administration rule into an extra approval path for those operations.
+            // The index key is therefore coarser than the granular scope; `governs` narrows it
+            // back to the targeted resource.
             RequestSpecifier::EditPermission(_) => {
                 vec![Resource::Permission(PermissionResourceAction::Update)]
             }
@@ -578,31 +607,659 @@ mod tests {
     use super::*;
     use crate::models::{
         asset_test_utils::mock_asset,
-        resource::{AccountResourceAction, ResourceId},
-        EditPermissionOperation, EditPermissionOperationInput, Metadata, RequestOperation,
-        TokenStandard, TransferOperation, TransferOperationInput,
+        permission::Allow,
+        resource::{
+            CallExternalCanisterResourceTarget, ExecutionMethodResourceTarget, ExternalCanisterId,
+            ValidationMethodResourceTarget,
+        },
+        AddAccountOperation, AddAccountOperationInput, AddAddressBookEntryOperation,
+        AddAddressBookEntryOperationInput, AddAssetOperation, AddAssetOperationInput,
+        AddNamedRuleOperation, AddNamedRuleOperationInput, AddRequestPolicyOperation,
+        AddRequestPolicyOperationInput, AddUserGroupOperation, AddUserGroupOperationInput,
+        AddUserOperation, AddUserOperationInput, AddressFormat, Blockchain,
+        CallExternalCanisterOperation, CallExternalCanisterOperationInput, CanisterInstallMode,
+        CanisterInstallModeArgs, CanisterMethod, ChangeExternalCanisterOperation,
+        ChangeExternalCanisterOperationInput, ConfigureExternalCanisterOperationInput,
+        ConfigureExternalCanisterOperationKind, CreateExternalCanisterOperation,
+        CreateExternalCanisterOperationInput, CreateExternalCanisterOperationKind,
+        CreateExternalCanisterOperationKindCreateNew, EditAccountOperation,
+        EditAccountOperationInput, EditAddressBookEntryOperation,
+        EditAddressBookEntryOperationInput, EditAssetOperation, EditAssetOperationInput,
+        EditNamedRuleOperation, EditNamedRuleOperationInput, EditPermissionOperation,
+        EditPermissionOperationInput, EditRequestPolicyOperation, EditRequestPolicyOperationInput,
+        EditUserGroupOperation, EditUserGroupOperationInput, EditUserOperation,
+        EditUserOperationInput, ExternalCanisterPermissionsCreateInput,
+        ExternalCanisterRequestPoliciesCreateInput, FundExternalCanisterOperationInput,
+        FundExternalCanisterOperationKind, FundExternalCanisterSendCyclesInput,
+        ManageSystemInfoOperation, ManageSystemInfoOperationInput, Metadata,
+        MonitorExternalCanisterOperationInput, MonitorExternalCanisterOperationKind,
+        PruneExternalCanisterOperation, PruneExternalCanisterOperationInput,
+        PruneExternalCanisterResource, RemoveAddressBookEntryOperation,
+        RemoveAddressBookEntryOperationInput, RemoveAssetOperation, RemoveAssetOperationInput,
+        RemoveNamedRuleOperation, RemoveNamedRuleOperationInput, RemoveRequestPolicyOperation,
+        RemoveRequestPolicyOperationInput, RemoveUserGroupOperation, RemoveUserGroupOperationInput,
+        RequestOperationType, RestoreExternalCanisterOperation,
+        RestoreExternalCanisterOperationInput, SetDisasterRecoveryOperation,
+        SetDisasterRecoveryOperationInput, SnapshotExternalCanisterOperation,
+        SnapshotExternalCanisterOperationInput, SystemRestoreOperation,
+        SystemRestoreOperationInput, SystemRestoreTarget, SystemUpgradeOperation,
+        SystemUpgradeOperationInput, SystemUpgradeTarget, TokenStandard, TransferOperation,
+        TransferOperationInput, UserStatus,
     };
+    use candid::Principal;
+    use std::collections::BTreeSet;
+    use strum::VariantNames;
 
-    fn treasury_transfer_resource(account_id: [u8; 16]) -> Resource {
-        Resource::Account(AccountResourceAction::Transfer(ResourceId::Id(account_id)))
+    /// The id every sample operation targets.
+    const TARGET: [u8; 16] = [7; 16];
+    /// An id no sample operation targets.
+    const OTHER: [u8; 16] = [8; 16];
+
+    fn target_canister() -> Principal {
+        Principal::from_slice(&[7; 10])
     }
 
-    fn transfer_operation(account_id: [u8; 16]) -> RequestOperation {
-        RequestOperation::Transfer(TransferOperation {
-            fee: None,
-            transfer_id: None,
-            asset: mock_asset(),
-            input: TransferOperationInput {
-                from_account_id: account_id,
-                from_asset_id: [0; 16],
-                with_standard: TokenStandard::InternetComputerNative,
-                to: "0x1234567890abcdef".to_string(),
-                amount: 100u64.into(),
-                metadata: Metadata::default(),
-                network: "mainnet".to_string(),
+    fn other_canister() -> Principal {
+        Principal::from_slice(&[8; 10])
+    }
+
+    fn target_method() -> CanisterMethod {
+        CanisterMethod {
+            canister_id: target_canister(),
+            method_name: "target_method".to_string(),
+        }
+    }
+
+    fn target_permission_resource() -> Resource {
+        Resource::Account(AccountResourceAction::Transfer(ResourceId::Id(TARGET)))
+    }
+
+    fn other_permission_resource() -> Resource {
+        Resource::Account(AccountResourceAction::Transfer(ResourceId::Id(OTHER)))
+    }
+
+    /// One operation per `RequestOperation` variant, each targeting `TARGET`, `target_canister()`,
+    /// `target_method()` or `target_permission_resource()` where it has a target.
+    fn sample_operations() -> Vec<RequestOperation> {
+        let canister_id = target_canister();
+
+        vec![
+            RequestOperation::Transfer(TransferOperation {
+                transfer_id: None,
+                asset: mock_asset(),
                 fee: None,
-            },
-        })
+                input: TransferOperationInput {
+                    from_account_id: TARGET,
+                    from_asset_id: [0; 16],
+                    with_standard: TokenStandard::InternetComputerNative,
+                    to: "0x1234567890abcdef".to_string(),
+                    amount: 100u64.into(),
+                    metadata: Metadata::default(),
+                    network: "mainnet".to_string(),
+                    fee: None,
+                },
+            }),
+            RequestOperation::AddAccount(AddAccountOperation {
+                account_id: None,
+                input: AddAccountOperationInput {
+                    name: "account".to_string(),
+                    assets: vec![],
+                    metadata: Metadata::default(),
+                    read_permission: Allow::default(),
+                    configs_permission: Allow::default(),
+                    transfer_permission: Allow::default(),
+                    configs_request_policy: None,
+                    transfer_request_policy: None,
+                },
+            }),
+            RequestOperation::EditAccount(EditAccountOperation {
+                input: EditAccountOperationInput {
+                    account_id: TARGET,
+                    change_assets: None,
+                    name: None,
+                    read_permission: None,
+                    configs_permission: None,
+                    transfer_permission: None,
+                    configs_request_policy: None,
+                    transfer_request_policy: None,
+                },
+            }),
+            RequestOperation::AddAddressBookEntry(AddAddressBookEntryOperation {
+                address_book_entry_id: None,
+                input: AddAddressBookEntryOperationInput {
+                    address_owner: "owner".to_string(),
+                    address: "address".to_string(),
+                    address_format: AddressFormat::ICPAccountIdentifier,
+                    blockchain: Blockchain::InternetComputer,
+                    labels: vec![],
+                    metadata: vec![],
+                },
+            }),
+            RequestOperation::EditAddressBookEntry(EditAddressBookEntryOperation {
+                input: EditAddressBookEntryOperationInput {
+                    address_book_entry_id: TARGET,
+                    address_owner: None,
+                    change_metadata: None,
+                    labels: None,
+                },
+            }),
+            RequestOperation::RemoveAddressBookEntry(RemoveAddressBookEntryOperation {
+                input: RemoveAddressBookEntryOperationInput {
+                    address_book_entry_id: TARGET,
+                },
+            }),
+            RequestOperation::AddUser(AddUserOperation {
+                user_id: None,
+                input: AddUserOperationInput {
+                    name: "user".to_string(),
+                    identities: vec![],
+                    groups: vec![],
+                    status: UserStatus::Active,
+                },
+            }),
+            RequestOperation::EditUser(EditUserOperation {
+                input: EditUserOperationInput {
+                    user_id: TARGET,
+                    name: None,
+                    identities: None,
+                    groups: None,
+                    status: None,
+                    cancel_pending_requests: None,
+                },
+            }),
+            RequestOperation::EditPermission(EditPermissionOperation {
+                input: EditPermissionOperationInput {
+                    resource: target_permission_resource(),
+                    auth_scope: None,
+                    users: None,
+                    user_groups: None,
+                },
+            }),
+            RequestOperation::AddUserGroup(AddUserGroupOperation {
+                user_group_id: None,
+                input: AddUserGroupOperationInput {
+                    name: "group".to_string(),
+                },
+            }),
+            RequestOperation::EditUserGroup(EditUserGroupOperation {
+                input: EditUserGroupOperationInput {
+                    user_group_id: TARGET,
+                    name: "group".to_string(),
+                },
+            }),
+            RequestOperation::RemoveUserGroup(RemoveUserGroupOperation {
+                input: RemoveUserGroupOperationInput {
+                    user_group_id: TARGET,
+                },
+            }),
+            RequestOperation::SystemUpgrade(SystemUpgradeOperation {
+                module_checksum: vec![],
+                arg_checksum: None,
+                take_backup_snapshot: None,
+                input: SystemUpgradeOperationInput {
+                    target: SystemUpgradeTarget::UpgradeStation,
+                    module: vec![],
+                    module_extra_chunks: None,
+                    arg: None,
+                    take_backup_snapshot: None,
+                },
+            }),
+            RequestOperation::SystemRestore(SystemRestoreOperation {
+                input: SystemRestoreOperationInput {
+                    target: SystemRestoreTarget::RestoreStation,
+                    snapshot_id: vec![],
+                },
+            }),
+            RequestOperation::ChangeExternalCanister(ChangeExternalCanisterOperation {
+                module_checksum: vec![],
+                arg_checksum: None,
+                input: ChangeExternalCanisterOperationInput {
+                    canister_id,
+                    mode: CanisterInstallMode::Install(CanisterInstallModeArgs {}),
+                    module: vec![],
+                    module_extra_chunks: None,
+                    arg: None,
+                },
+            }),
+            RequestOperation::ConfigureExternalCanister(ConfigureExternalCanisterOperationInput {
+                canister_id,
+                kind: ConfigureExternalCanisterOperationKind::SoftDelete,
+            }),
+            RequestOperation::CreateExternalCanister(CreateExternalCanisterOperation {
+                canister_id: None,
+                input: CreateExternalCanisterOperationInput {
+                    kind: CreateExternalCanisterOperationKind::CreateNew(
+                        CreateExternalCanisterOperationKindCreateNew {
+                            initial_cycles: None,
+                            subnet_selection: None,
+                        },
+                    ),
+                    name: "canister".to_string(),
+                    description: None,
+                    labels: None,
+                    metadata: None,
+                    permissions: ExternalCanisterPermissionsCreateInput {
+                        read: Allow::default(),
+                        change: Allow::default(),
+                        calls: vec![],
+                    },
+                    request_policies: ExternalCanisterRequestPoliciesCreateInput {
+                        change: vec![],
+                        calls: vec![],
+                    },
+                },
+            }),
+            RequestOperation::CallExternalCanister(CallExternalCanisterOperation {
+                input: CallExternalCanisterOperationInput {
+                    validation_method: None,
+                    execution_method: target_method(),
+                    arg: None,
+                    execution_method_cycles: None,
+                },
+                arg_checksum: None,
+                arg_rendering: None,
+                execution_method_reply: None,
+            }),
+            RequestOperation::FundExternalCanister(FundExternalCanisterOperationInput {
+                canister_id,
+                kind: FundExternalCanisterOperationKind::Send(
+                    FundExternalCanisterSendCyclesInput { cycles: 1 },
+                ),
+            }),
+            RequestOperation::MonitorExternalCanister(MonitorExternalCanisterOperationInput {
+                canister_id,
+                kind: MonitorExternalCanisterOperationKind::Stop,
+            }),
+            RequestOperation::SnapshotExternalCanister(SnapshotExternalCanisterOperation {
+                snapshot_id: None,
+                input: SnapshotExternalCanisterOperationInput {
+                    canister_id,
+                    replace_snapshot: None,
+                    force: false,
+                },
+            }),
+            RequestOperation::RestoreExternalCanister(RestoreExternalCanisterOperation {
+                input: RestoreExternalCanisterOperationInput {
+                    canister_id,
+                    snapshot_id: vec![],
+                },
+            }),
+            RequestOperation::PruneExternalCanister(PruneExternalCanisterOperation {
+                input: PruneExternalCanisterOperationInput {
+                    canister_id,
+                    prune: PruneExternalCanisterResource::ChunkStore,
+                },
+            }),
+            RequestOperation::AddRequestPolicy(AddRequestPolicyOperation {
+                policy_id: None,
+                input: AddRequestPolicyOperationInput {
+                    specifier: RequestSpecifier::AddAccount,
+                    rule: RequestPolicyRule::AutoApproved,
+                },
+            }),
+            RequestOperation::EditRequestPolicy(EditRequestPolicyOperation {
+                input: EditRequestPolicyOperationInput {
+                    policy_id: TARGET,
+                    specifier: None,
+                    rule: None,
+                },
+            }),
+            RequestOperation::RemoveRequestPolicy(RemoveRequestPolicyOperation {
+                input: RemoveRequestPolicyOperationInput { policy_id: TARGET },
+            }),
+            RequestOperation::ManageSystemInfo(ManageSystemInfoOperation {
+                input: ManageSystemInfoOperationInput {
+                    name: None,
+                    cycle_obtain_strategy: None,
+                    max_station_backup_snapshots: None,
+                    max_upgrader_backup_snapshots: None,
+                },
+            }),
+            RequestOperation::SetDisasterRecovery(SetDisasterRecoveryOperation {
+                input: SetDisasterRecoveryOperationInput { committee: None },
+            }),
+            RequestOperation::AddAsset(AddAssetOperation {
+                asset_id: None,
+                input: AddAssetOperationInput {
+                    name: "asset".to_string(),
+                    symbol: "AST".to_string(),
+                    decimals: 8,
+                    metadata: Metadata::default(),
+                    blockchain: Blockchain::InternetComputer,
+                    standards: vec![],
+                },
+            }),
+            RequestOperation::EditAsset(EditAssetOperation {
+                input: EditAssetOperationInput {
+                    asset_id: TARGET,
+                    name: None,
+                    symbol: None,
+                    change_metadata: None,
+                    blockchain: None,
+                    standards: None,
+                },
+            }),
+            RequestOperation::RemoveAsset(RemoveAssetOperation {
+                input: RemoveAssetOperationInput { asset_id: TARGET },
+            }),
+            RequestOperation::AddNamedRule(AddNamedRuleOperation {
+                named_rule_id: None,
+                input: AddNamedRuleOperationInput {
+                    name: "rule".to_string(),
+                    description: None,
+                    rule: RequestPolicyRule::AutoApproved,
+                },
+            }),
+            RequestOperation::EditNamedRule(EditNamedRuleOperation {
+                input: EditNamedRuleOperationInput {
+                    named_rule_id: TARGET,
+                    name: None,
+                    description: None,
+                    rule: None,
+                },
+            }),
+            RequestOperation::RemoveNamedRule(RemoveNamedRuleOperation {
+                input: RemoveNamedRuleOperationInput {
+                    named_rule_id: TARGET,
+                },
+            }),
+        ]
+    }
+
+    /// Fails to compile when a `RequestOperation` variant is added, so that `sample_operations`
+    /// is extended with it. Each arm is the index of that variant's sample.
+    fn sample_index(operation: &RequestOperation) -> usize {
+        match operation {
+            RequestOperation::Transfer(_) => 0,
+            RequestOperation::AddAccount(_) => 1,
+            RequestOperation::EditAccount(_) => 2,
+            RequestOperation::AddAddressBookEntry(_) => 3,
+            RequestOperation::EditAddressBookEntry(_) => 4,
+            RequestOperation::RemoveAddressBookEntry(_) => 5,
+            RequestOperation::AddUser(_) => 6,
+            RequestOperation::EditUser(_) => 7,
+            RequestOperation::EditPermission(_) => 8,
+            RequestOperation::AddUserGroup(_) => 9,
+            RequestOperation::EditUserGroup(_) => 10,
+            RequestOperation::RemoveUserGroup(_) => 11,
+            RequestOperation::SystemUpgrade(_) => 12,
+            RequestOperation::SystemRestore(_) => 13,
+            RequestOperation::ChangeExternalCanister(_) => 14,
+            RequestOperation::ConfigureExternalCanister(_) => 15,
+            RequestOperation::CreateExternalCanister(_) => 16,
+            RequestOperation::CallExternalCanister(_) => 17,
+            RequestOperation::FundExternalCanister(_) => 18,
+            RequestOperation::MonitorExternalCanister(_) => 19,
+            RequestOperation::SnapshotExternalCanister(_) => 20,
+            RequestOperation::RestoreExternalCanister(_) => 21,
+            RequestOperation::PruneExternalCanister(_) => 22,
+            RequestOperation::AddRequestPolicy(_) => 23,
+            RequestOperation::EditRequestPolicy(_) => 24,
+            RequestOperation::RemoveRequestPolicy(_) => 25,
+            RequestOperation::ManageSystemInfo(_) => 26,
+            RequestOperation::SetDisasterRecovery(_) => 27,
+            RequestOperation::AddAsset(_) => 28,
+            RequestOperation::EditAsset(_) => 29,
+            RequestOperation::RemoveAsset(_) => 30,
+            RequestOperation::AddNamedRule(_) => 31,
+            RequestOperation::EditNamedRule(_) => 32,
+            RequestOperation::RemoveNamedRule(_) => 33,
+        }
+    }
+
+    /// The `Any`, matching-id and non-matching-id forms of a `ResourceIds` specifier. Only the
+    /// first two govern the sample operations, which all target `TARGET`.
+    fn id_forms(
+        specifier: fn(ResourceIds) -> RequestSpecifier,
+        governs: Vec<RequestOperationType>,
+    ) -> Vec<(RequestSpecifier, Vec<RequestOperationType>)> {
+        vec![
+            (specifier(ResourceIds::Any), governs.clone()),
+            (specifier(ResourceIds::Ids(vec![TARGET])), governs),
+            (specifier(ResourceIds::Ids(vec![OTHER])), vec![]),
+        ]
+    }
+
+    fn canister_forms(
+        specifier: fn(ExternalCanisterId) -> RequestSpecifier,
+        governs: Vec<RequestOperationType>,
+    ) -> Vec<(RequestSpecifier, Vec<RequestOperationType>)> {
+        vec![
+            (specifier(ExternalCanisterId::Any), governs.clone()),
+            (
+                specifier(ExternalCanisterId::Canister(target_canister())),
+                governs,
+            ),
+            (
+                specifier(ExternalCanisterId::Canister(other_canister())),
+                vec![],
+            ),
+        ]
+    }
+
+    /// Every `RequestSpecifier` variant, in each of its scopes, with the operation types a policy
+    /// using it is meant to govern among `sample_operations()`.
+    fn sample_specifiers() -> Vec<(RequestSpecifier, Vec<RequestOperationType>)> {
+        use RequestOperationType as T;
+
+        // Deliberately shared keys. All three system operations are approved under the same
+        // `System(Upgrade)` policy, as are all mutations of an external canister under `Change`
+        // and its cycle top-ups and monitoring under `Fund`.
+        let system = vec![T::SystemUpgrade, T::SystemRestore, T::SetDisasterRecovery];
+        let change_canister = vec![
+            T::ChangeExternalCanister,
+            T::ConfigureExternalCanister,
+            T::SnapshotExternalCanister,
+            T::RestoreExternalCanister,
+            T::PruneExternalCanister,
+        ];
+        let fund_canister = vec![T::FundExternalCanister, T::MonitorExternalCanister];
+
+        let call = |validation_method, execution_method| {
+            RequestSpecifier::CallExternalCanister(CallExternalCanisterResourceTarget {
+                validation_method,
+                execution_method,
+            })
+        };
+
+        let mut specifiers = vec![
+            (RequestSpecifier::AddAccount, vec![T::AddAccount]),
+            (RequestSpecifier::AddUser, vec![T::AddUser]),
+            (
+                RequestSpecifier::AddAddressBookEntry,
+                vec![T::AddAddressBookEntry],
+            ),
+            (RequestSpecifier::SetDisasterRecovery, system.clone()),
+            (RequestSpecifier::SystemUpgrade, system),
+            (
+                RequestSpecifier::CreateExternalCanister,
+                vec![T::CreateExternalCanister],
+            ),
+            (
+                call(
+                    ValidationMethodResourceTarget::No,
+                    ExecutionMethodResourceTarget::Any,
+                ),
+                vec![T::CallExternalCanister],
+            ),
+            (
+                call(
+                    ValidationMethodResourceTarget::No,
+                    ExecutionMethodResourceTarget::ExecutionMethod(CanisterMethod {
+                        canister_id: target_canister(),
+                        method_name: CanisterMethod::WILDCARD.to_string(),
+                    }),
+                ),
+                vec![T::CallExternalCanister],
+            ),
+            (
+                call(
+                    ValidationMethodResourceTarget::No,
+                    ExecutionMethodResourceTarget::ExecutionMethod(target_method()),
+                ),
+                vec![T::CallExternalCanister],
+            ),
+            (
+                call(
+                    ValidationMethodResourceTarget::No,
+                    ExecutionMethodResourceTarget::ExecutionMethod(CanisterMethod {
+                        canister_id: other_canister(),
+                        method_name: CanisterMethod::WILDCARD.to_string(),
+                    }),
+                ),
+                vec![],
+            ),
+            (
+                call(
+                    ValidationMethodResourceTarget::ValidationMethod(target_method()),
+                    ExecutionMethodResourceTarget::Any,
+                ),
+                vec![],
+            ),
+            (
+                RequestSpecifier::EditPermission(ResourceSpecifier::Any),
+                vec![T::EditPermission],
+            ),
+            (
+                RequestSpecifier::EditPermission(ResourceSpecifier::Resource(
+                    target_permission_resource(),
+                )),
+                vec![T::EditPermission],
+            ),
+            (
+                RequestSpecifier::EditPermission(ResourceSpecifier::Resource(
+                    other_permission_resource(),
+                )),
+                vec![],
+            ),
+            (
+                RequestSpecifier::AddRequestPolicy,
+                vec![T::AddRequestPolicy],
+            ),
+            (RequestSpecifier::AddUserGroup, vec![T::AddUserGroup]),
+            (
+                RequestSpecifier::ManageSystemInfo,
+                vec![T::ManageSystemInfo],
+            ),
+            (RequestSpecifier::AddAsset, vec![T::AddAsset]),
+            (RequestSpecifier::AddNamedRule, vec![T::AddNamedRule]),
+        ];
+
+        specifiers.extend(canister_forms(
+            RequestSpecifier::ChangeExternalCanister,
+            change_canister,
+        ));
+        specifiers.extend(canister_forms(
+            RequestSpecifier::FundExternalCanister,
+            fund_canister,
+        ));
+
+        for (specifier, governs) in [
+            (
+                RequestSpecifier::EditAccount as fn(ResourceIds) -> RequestSpecifier,
+                T::EditAccount,
+            ),
+            (RequestSpecifier::EditUser, T::EditUser),
+            (
+                RequestSpecifier::EditAddressBookEntry,
+                T::EditAddressBookEntry,
+            ),
+            (
+                RequestSpecifier::RemoveAddressBookEntry,
+                T::RemoveAddressBookEntry,
+            ),
+            (RequestSpecifier::Transfer, T::Transfer),
+            (RequestSpecifier::EditRequestPolicy, T::EditRequestPolicy),
+            (
+                RequestSpecifier::RemoveRequestPolicy,
+                T::RemoveRequestPolicy,
+            ),
+            (RequestSpecifier::EditUserGroup, T::EditUserGroup),
+            (RequestSpecifier::RemoveUserGroup, T::RemoveUserGroup),
+            (RequestSpecifier::EditAsset, T::EditAsset),
+            (RequestSpecifier::RemoveAsset, T::RemoveAsset),
+            (RequestSpecifier::EditNamedRule, T::EditNamedRule),
+            (RequestSpecifier::RemoveNamedRule, T::RemoveNamedRule),
+        ] {
+            specifiers.extend(id_forms(specifier, vec![governs]));
+        }
+
+        specifiers
+    }
+
+    /// The policy lookup, as `find_governing_policies` performs it, for one policy and one
+    /// operation: the index selects the policy, and the specifier confirms it.
+    fn is_selected(specifier: &RequestSpecifier, operation: &RequestOperation) -> bool {
+        let operation_keys = operation.to_resources();
+
+        specifier
+            .to_resources()
+            .iter()
+            .any(|key| operation_keys.contains(key))
+            && specifier.governs(operation)
+    }
+
+    #[test]
+    fn sample_tables_cover_every_variant() {
+        let operations = sample_operations();
+        for (index, operation) in operations.iter().enumerate() {
+            assert_eq!(
+                sample_index(operation),
+                index,
+                "{operation} is out of place"
+            );
+        }
+        assert_eq!(operations.len(), 34);
+
+        let covered = sample_specifiers()
+            .iter()
+            .map(|(specifier, _)| specifier.to_string())
+            .collect::<BTreeSet<_>>();
+        let all = RequestSpecifier::VARIANTS
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(covered, all);
+    }
+
+    /// Round-trip invariant over every specifier variant and every operation: a policy is
+    /// selected for an operation if and only if it is meant to govern it, and when it is, every
+    /// key it is filed under is one that operation emits.
+    #[test]
+    fn every_specifier_selects_exactly_the_operations_it_governs() {
+        let operations = sample_operations();
+        let mut failures = Vec::new();
+
+        for (specifier, governed) in sample_specifiers() {
+            let keys = specifier.to_resources();
+            assert!(!keys.is_empty(), "{specifier:?} is filed under no key");
+
+            for operation in &operations {
+                let operation_type = RequestOperationType::from(operation.clone());
+                let expected = governed.contains(&operation_type);
+
+                if is_selected(&specifier, operation) != expected {
+                    failures.push(format!(
+                        "{specifier:?} {} {operation_type:?} (filed under {keys:?}, operation \
+                         emits {:?})",
+                        if expected { "misses" } else { "selects" },
+                        operation.to_resources(),
+                    ));
+                }
+
+                if expected {
+                    let operation_keys = operation.to_resources();
+                    if let Some(key) = keys.iter().find(|key| !operation_keys.contains(key)) {
+                        failures.push(format!(
+                            "{specifier:?} is filed under {key:?}, which {operation_type:?} \
+                             never emits"
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
@@ -610,7 +1267,7 @@ mod tests {
         let expected = vec![Resource::Permission(PermissionResourceAction::Update)];
 
         let scoped = RequestSpecifier::EditPermission(ResourceSpecifier::Resource(
-            treasury_transfer_resource([1; 16]),
+            target_permission_resource(),
         ));
         let any = RequestSpecifier::EditPermission(ResourceSpecifier::Any);
 
@@ -618,30 +1275,17 @@ mod tests {
         assert_eq!(any.to_resources(), expected);
     }
 
-    /// Round-trip invariant: a specifier must only index under keys its own operation is
-    /// evaluated against, and must never index under a key produced by a different operation.
     #[test]
-    fn edit_permission_specifier_never_matches_an_unrelated_operation() {
-        let account_id = [7; 16];
-        let specifier = RequestSpecifier::EditPermission(ResourceSpecifier::Resource(
-            treasury_transfer_resource(account_id),
-        ));
-
-        let own_operation = RequestOperation::EditPermission(EditPermissionOperation {
-            input: EditPermissionOperationInput {
-                resource: treasury_transfer_resource(account_id),
-                auth_scope: None,
-                users: None,
-                user_groups: None,
-            },
-        });
-
-        let indexed = specifier.to_resources();
-        let own_keys = own_operation.to_resources();
-        let unrelated_keys = transfer_operation(account_id).to_resources();
-
-        assert!(!indexed.is_empty());
-        assert!(indexed.iter().all(|key| own_keys.contains(key)));
-        assert!(indexed.iter().all(|key| !unrelated_keys.contains(key)));
+    fn only_the_granular_edit_permission_specifier_narrows_its_index_key() {
+        for (specifier, _) in sample_specifiers() {
+            assert_eq!(
+                specifier.narrows_index(),
+                matches!(
+                    specifier,
+                    RequestSpecifier::EditPermission(ResourceSpecifier::Resource(_))
+                ),
+                "{specifier:?}"
+            );
+        }
     }
 }
