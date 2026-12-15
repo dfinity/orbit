@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+set -eEuo pipefail
+
+# Give the wallet's older versioned UIs the security headers they are missing.
+#
+# The wallet canister keeps every earlier UI under /v<version>/, so that a station on an
+# older API version is served the UI that matches it. Each of those pages keeps the headers
+# it was uploaded with: a deploy only sets headers on the files it uploads. Releases 0.7.0
+# to 0.8.1 were packaged without their .ic-assets.json (fixed in #683), so their
+# /v<version>/index.html is served with no Content-Security-Policy and no X-Frame-Options,
+# and another site can frame it.
+#
+# This sets the headers of a wallet release's own asset config (its "**/*" rule, by default
+# from the newest stable release) on /v<version>/index.html of every versioned UI that is
+# served without a Content-Security-Policy. It changes headers only, never content or any
+# other property. A page that already has a CSP is never touched, and a page with an inline
+# script is skipped, because the config's CSP would block it.
+#
+# The changes go in as SetAssetProperties operations of one batch (create_batch, then
+# commit_batch), never through the asset canister's set_asset_properties method. That method
+# updates the asset's certification tree but does not publish the new root with
+# certified_data_set, so afterwards every response of the canister would fail certification
+# at the gateway. commit_batch publishes the root, and applies all pages at once.
+#
+# The signing key can be a pem file (--pem) or read straight from 1Password
+# (--op op://Vault/Item/field). It is the same deploy identity scripts/deploy-app uses.
+#
+# Needs: jq, curl, perl, dfx (and op for --op). Without --revert also gh, shasum and tar.
+
+REPO="dfinity/orbit"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TAG_PREFIX="@orbit/wallet-dapp-v"
+declare -A SITES=(
+  [playground]="https://playground.orbitwallet.io"
+  [production]="https://app.orbit.global"
+)
+
+ENV="" PEM="" OP_REF="" TAG="" VERSIONS="" IDENTITY="orbit-ui-headers" YES="" DRY="" REVERT=""
+
+usage() {
+  cat <<EOF
+Usage: $0 --env <playground|production> (--pem <file> | --op <ref>) [options]
+
+Signing key (one is required, except with --dry-run). The identity must be allowed to
+commit to the wallet's asset canister, as for scripts/deploy-app.
+  --pem <file>          Path to the identity pem on disk.
+  --op <ref>            1Password secret reference, e.g. "op://Vault/Item/production.sk.pem".
+
+Other:
+  --versions "<v> ..."  Versions to update, e.g. "0.7.0 0.8.0 0.8.1". Default: every
+                        versioned UI in compat.json that is served without a CSP.
+  --tag <tag>           Wallet release whose asset config supplies the headers.
+                        Default: the newest stable wallet release.
+  --revert              Remove the headers again from --versions (requires --versions).
+                        Only pages this script set are touched: they carry an
+                        X-Orbit-Headers-Backfilled header. Needs neither GitHub nor a release.
+  --dry-run             Show what would change; load no key and change nothing.
+  --yes                 Skip the confirmation prompt.
+
+Examples:
+  $0 --env playground --dry-run
+  $0 --env production --op "op://Orbit Mgmt/<item>/production.sk.pem"
+  $0 --env production --op "<ref>" --revert --versions "0.8.1"
+EOF
+}
+
+die() { echo "error: $*" >&2; exit 1; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --env) ENV="$2"; shift 2 ;;
+    --pem) PEM="$2"; shift 2 ;;
+    --op) OP_REF="$2"; shift 2 ;;
+    --tag) TAG="$2"; shift 2 ;;
+    --versions) VERSIONS="$2"; shift 2 ;;
+    --revert) REVERT=1; shift ;;
+    --yes) YES=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; die "unknown argument: $1" ;;
+  esac
+done
+
+[[ -n "${SITES[$ENV]:-}" ]] || { usage; die "--env must be playground or production"; }
+[[ -n "$DRY" || -n "$PEM" || -n "$OP_REF" ]] || { usage; die "a key is required: pass --pem or --op"; }
+[[ -z "$PEM" || -z "$OP_REF" ]] || die "pass only one of --pem / --op"
+[[ -z "$PEM" || -f "$PEM" ]] || die "pem file not found: $PEM"
+[[ -z "$REVERT" || -n "$VERSIONS" ]] || die "--revert needs --versions"
+# Resolve the pem before the cd below, so a path relative to the caller keeps working.
+[[ -z "$PEM" ]] || PEM="$(cd "$(dirname "$PEM")" && pwd)/$(basename "$PEM")"
+needed=(jq curl perl); [[ -n "$REVERT" ]] || needed+=(gh shasum tar)
+for c in "${needed[@]}"; do command -v "$c" >/dev/null || die "$c not found"; done
+[[ -n "$DRY" ]] || command -v dfx >/dev/null || die "dfx not found"
+cd "$ROOT"
+
+SITE="${SITES[$ENV]}"
+CANISTER="$(jq -r ".app_wallet.${ENV} // empty" canister_ids.json)"
+[[ -n "$CANISTER" ]] || die "no canister id for app_wallet.${ENV} in canister_ids.json"
+
+# Scratch space for downloads, probes and, later, the key and an isolated dfx home.
+TMP="$(mktemp -d)"; chmod 700 "$TMP"
+cleanup() { rm -rf "$TMP"; return 0; }
+trap cleanup EXIT
+
+# Fetch /v<version>/index.html and classify it. Prints one of:
+#   present-csp | present-none   the versioned page is served, with or without a CSP
+#   missing                      not on the canister
+# and fails on anything it cannot classify, so a transient error never reads as "no CSP".
+# A missing page cannot be told apart by status: production answers 200 with the root page
+# as a fallback, playground 503 because that fallback fails certification. A real versioned
+# page links its own /v<version>/ path, which the fallback never does.
+probe() {
+  local v="$1" code
+  code="$(curl -sS -m 30 -D "$TMP/headers" -o "$TMP/body" -w '%{http_code}' "$SITE/v$v/index.html")" \
+    || { echo "request to $SITE/v$v/index.html failed" >&2; return 1; }
+  if [[ "$code" == "200" ]] && grep -qF "/v$v/" "$TMP/body"; then
+    if grep -qi '^content-security-policy:' "$TMP/headers"; then echo present-csp; else echo present-none; fi
+  elif [[ "$code" == "200" || "$code" == "404" ]] \
+    || { [[ "$code" == "503" ]] && grep -q 'backend_response_verification' "$TMP/body"; }; then
+    echo missing
+  else
+    echo "unexpected HTTP $code for $SITE/v$v/index.html" >&2; return 1
+  fi
+}
+
+# 1. The headers to set: the "**/*" rule of a release's own .ic-assets.json. The release
+#    artifact is verified against the checksum published beside it, as deploy-app does.
+#    A revert needs none of this, so it works even while GitHub is unreachable.
+HEADERS_CANDID=""
+if [[ -z "$REVERT" ]]; then
+  if [[ -z "$TAG" ]]; then
+    tags="$(gh api "repos/$REPO/releases?per_page=100" \
+      --jq '.[] | select(.prerelease == false and .draft == false) | .tag_name')" \
+      || die "could not list the releases of $REPO"
+    TAG="$(grep -E "^${TAG_PREFIX}[0-9]+\.[0-9]+\.[0-9]+$" <<<"$tags" | sort -V | tail -1 || true)"
+    [[ -n "$TAG" ]] || die "could not resolve the latest stable ${TAG_PREFIX} release"
+  fi
+  ASSETS="$(gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets')" || die "could not read release $TAG"
+  url_of() { jq -r --arg n "$1" '.[] | select(.name == $n) | .browser_download_url' <<<"$ASSETS"; }
+  curl -sSfL -m 300 -o "$TMP/wallet.tar" "$(url_of wallet-dapp.tar.gz)" || die "could not download the $TAG artifact"
+  expected="$(curl -sSfL -m 60 "$(url_of wallet-dapp.tar.gz.sha256)" | tr -d '[:space:]')" \
+    || die "could not download the $TAG checksum"
+  actual="$(shasum -a 256 "$TMP/wallet.tar" | awk '{ print $1 }')"
+  [[ -n "$expected" && "$expected" == "$actual" ]] || die "checksum mismatch for the $TAG artifact"
+
+  # The artifact is a plain tar despite its .tar.gz name; tar detects the format.
+  CONFIG="$(tar -xOf "$TMP/wallet.tar" ./.ic-assets.json 2>/dev/null || tar -xOf "$TMP/wallet.tar" .ic-assets.json 2>/dev/null)" \
+    || die "$TAG has no .ic-assets.json; use a release built after #683"
+  RULE="$(jq -c '.[] | select(.match == "**/*")' <<<"$CONFIG")"
+  [[ -n "$RULE" ]] || die "$TAG's .ic-assets.json has no \"**/*\" rule"
+  jq -e '.headers["Content-Security-Policy"] and .headers["X-Frame-Options"]' <<<"$RULE" >/dev/null \
+    || die "$TAG's \"**/*\" rule does not set Content-Security-Policy and X-Frame-Options"
+  # Candid for vec record { text; text }. JSON string escapes are valid Candid text escapes.
+  # The marker header records that this script set the page's headers, and from which
+  # release. --revert only clears pages that carry it, never a page's shipped policy.
+  HEADERS_CANDID="vec { $(jq -r --arg tag "$TAG" \
+    '[(.headers + {"X-Orbit-Headers-Backfilled": $tag}) | to_entries[] | "record { \(.key | @json); \(.value | @json) }"] | join("; ")' <<<"$RULE") }"
+fi
+
+# 2. Which versions. By default, every versioned UI listed in the deployed compat.json that
+#    is served without a CSP. Versions that already have one keep their own policy.
+if [[ -z "$VERSIONS" ]]; then
+  compat="$(curl -sSf -m 30 "$SITE/compat.json")" || die "could not fetch $SITE/compat.json"
+  listed="$(jq -r '[.api.compatibility[].ui[]] | unique | .[]' <<<"$compat")" || die "could not read $SITE/compat.json"
+  [[ -n "$listed" ]] || die "$SITE/compat.json lists no UI versions"
+  while read -r v; do
+    state="$(probe "$v")" || die "could not check v$v; nothing was changed"
+    [[ "$state" != present-none ]] || VERSIONS="$VERSIONS $v"
+  done < <(sort -V <<<"$listed")
+  VERSIONS="${VERSIONS# }"
+  [[ -n "$VERSIONS" ]] || { echo "Every versioned UI on $SITE already has a Content-Security-Policy. Nothing to do."; exit 0; }
+fi
+
+# 3. Check each target is a real versioned page. A page with an inline script would be
+#    broken by the config's CSP, which only allows the inline scripts of the release it came
+#    from, so skip it rather than break it.
+TARGETS=()
+for v in $VERSIONS; do
+  state="$(probe "$v")" || die "could not check v$v; nothing was changed"
+  [[ "$state" != missing ]] || die "v$v is not on the canister at $SITE"
+  # Never overwrite a policy a page already has: a later --revert would clear it rather
+  # than restore it, leaving the page frameable.
+  if [[ -z "$REVERT" && "$state" == present-csp ]]; then
+    echo "skipping v$v: it already has a Content-Security-Policy, left as it is" >&2
+    continue
+  fi
+  # Revert only what this script set: a page without the marker keeps its headers, so a
+  # mistyped --versions can never strip a page's shipped policy.
+  if [[ -n "$REVERT" ]] && ! grep -qi '^x-orbit-headers-backfilled:' "$TMP/headers"; then
+    echo "skipping v$v: its headers were not set by this script, left as they are" >&2
+    continue
+  fi
+  # perl rather than grep -P, which the BSD grep on macOS lacks.
+  if [[ -z "$REVERT" ]] && perl -0ne 'exit(/<script(?![^>]*\bsrc=)[^>]*>\s*\S/i ? 0 : 1)' "$TMP/body"; then
+    echo "skipping v$v: its index.html has an inline script the CSP would block" >&2
+    continue
+  fi
+  TARGETS+=("$v")
+done
+[[ ${#TARGETS[@]} -gt 0 ]] || die "no version left to update"
+
+echo "-------------------------------------------------------------"
+echo "  environment: $ENV"
+echo "  canister   : $CANISTER"
+echo "  site       : $SITE"
+if [[ -n "$REVERT" ]]; then
+  echo "  action     : REMOVE the headers"
+else
+  echo "  headers    : the \"**/*\" rule of $TAG ($(jq -r '.headers | keys | join(", ")' <<<"$RULE"))"
+fi
+echo "  pages      : $(printf '/v%s/index.html ' "${TARGETS[@]}")"
+echo "  key        : ${PEM:-${OP_REF:-<none, dry run>}}"
+echo "-------------------------------------------------------------"
+
+# Headers only. Every other property stays as it is (null leaves it unchanged), so a
+# --revert, which clears the headers, fully undoes a forward run.
+if [[ -n "$REVERT" ]]; then
+  HEADERS_FIELD="opt null"
+else
+  HEADERS_FIELD="opt opt $HEADERS_CANDID"
+fi
+op_for() {
+  printf 'variant { SetAssetProperties = record { key = "/v%s/index.html"; headers = %s; max_age = null; allow_raw_access = null; is_aliased = null } }' \
+    "$1" "$HEADERS_FIELD"
+}
+OPERATIONS="vec { $(for v in "${TARGETS[@]}"; do op_for "$v"; printf '; '; done) }"
+
+if [[ -n "$DRY" ]]; then
+  echo "dry run: would create a batch on $CANISTER and commit it with these operations:"
+  for v in "${TARGETS[@]}"; do echo "  $(op_for "$v")"; done
+  exit 0
+fi
+
+if [[ -z "$YES" ]]; then
+  read -r -p "Update the headers on $ENV? [y/N]: " ok
+  [[ "$ok" =~ ^[yY] ]] || { echo "cancelled."; exit 1; }
+fi
+
+# 4. Load the key into a throwaway dfx home, removed on exit, as scripts/deploy-backend does.
+#    DFX_CONFIG_ROOT only, never HOME: dfx is usually a dfxvm shim that resolves its version
+#    under $HOME.
+if [[ -n "$OP_REF" ]]; then
+  command -v op >/dev/null || die "1Password CLI (op) not found"
+  echo "==> reading key from 1Password"
+  PEM="$TMP/identity.pem"; touch "$PEM"; chmod 600 "$PEM"
+  op read "$OP_REF" > "$PEM" || die "could not read the key from 1Password ($OP_REF)"
+fi
+export DFX_CONFIG_ROOT="$TMP/dfx"; mkdir -p "$DFX_CONFIG_ROOT"
+dfx identity import "$IDENTITY" "$PEM" --storage-mode plaintext --force >/dev/null
+# Mainnet refuses a plaintext identity unless told otherwise. Nothing here can answer a
+# passphrase prompt, so the identity has to be plaintext.
+export DFX_WARNING=-mainnet_plaintext_identity
+
+# 5. Apply all pages in one batch. commit_batch publishes the new certified root; a bare
+#    set_asset_properties call would not (see the header of this script).
+echo "==> creating a batch"
+created="$(dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" create_batch '(record {})')" \
+  || die "could not create a batch: $created"
+BATCH_ID="$(grep -o -E 'batch_id = [0-9_]+' <<<"$created" | head -1 | sed -E 's/[^0-9]//g')"
+[[ -n "$BATCH_ID" ]] || die "could not read the batch id from: $created"
+echo "==> committing batch $BATCH_ID ($(printf '/v%s/index.html ' "${TARGETS[@]}"))"
+dfx canister call --network ic --identity "$IDENTITY" "$CANISTER" commit_batch \
+  "(record { batch_id = $BATCH_ID : nat; operations = $OPERATIONS })" >/dev/null
+
+# The root page must still pass certification. If it does not, every page is down: redeploy
+# the current release with scripts/deploy-app, whose commit republishes the root.
+root_code="$(curl -s -o "$TMP/root" -w '%{http_code}' -m 30 "$SITE/")" || root_code="failed"
+ROOT_OK=1
+if [[ "$root_code" != "200" ]]; then
+  ROOT_OK=""
+  echo "ERROR: $SITE/ now answers $root_code. Redeploy with scripts/deploy-app to restore it." >&2
+fi
+
+echo "==> served now (the gateway may cache a response for a short while):"
+for v in "${TARGETS[@]}"; do
+  state="$(probe "$v" 2>&1)" || state="could not check: $state"
+  case "$state" in
+    present-csp) state="Content-Security-Policy present" ;;
+    present-none) state="no Content-Security-Policy" ;;
+  esac
+  echo "  $SITE/v$v/  $state"
+done
+# Exit nonzero after the diagnostics above, so that a chained run (playground, then
+# production) stops here instead of carrying on.
+[[ -n "$ROOT_OK" ]] || die "the root page failed its check after the commit; see above"
+echo "done."
