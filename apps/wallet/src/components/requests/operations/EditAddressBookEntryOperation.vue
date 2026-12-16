@@ -46,6 +46,7 @@ import RequestOperationListRow from '../RequestOperationListRow.vue';
 import { VProgressCircular } from 'vuetify/components';
 import { useAppStore } from '~/stores/app.store';
 import { getErrorMessage } from '~/utils/error.utils';
+import { applyMetadataChange } from '~/utils/metadata.utils';
 
 const props = withDefaults(
   defineProps<{
@@ -82,29 +83,10 @@ const fetchDetails = async () => {
       currentEntry.value = response.address_book_entry;
     }
 
-    let currentMetadata = response.address_book_entry.metadata;
-    if (props.operation.input.change_metadata?.[0]) {
-      const changeMetadata = props.operation.input.change_metadata[0];
-      if (variantIs(changeMetadata, 'ReplaceAllBy')) {
-        currentMetadata = changeMetadata.ReplaceAllBy;
-      } else if (variantIs(changeMetadata, 'OverrideSpecifiedBy')) {
-        changeMetadata.OverrideSpecifiedBy.forEach(metadata => {
-          const existingValue = currentMetadata.find(m => m.key === metadata.key);
-          if (existingValue) {
-            existingValue.value = metadata.value;
-          }
-        });
-      } else if (variantIs(changeMetadata, 'RemoveKeys')) {
-        changeMetadata.RemoveKeys.forEach(metadata => {
-          const existingValueIndex = currentMetadata.findIndex(m => m.key === metadata);
-          if (existingValueIndex !== -1) {
-            currentMetadata.splice(existingValueIndex, 1);
-          }
-        });
-      }
-    }
-
-    formValue.value.metadata = currentMetadata;
+    const changeMetadata = props.operation.input.change_metadata?.[0];
+    formValue.value.metadata = changeMetadata
+      ? applyMetadataChange(response.address_book_entry.metadata, changeMetadata)
+      : [...response.address_book_entry.metadata];
 
     formValue.value.address = response.address_book_entry.address;
     formValue.value.blockchain = response.address_book_entry.blockchain;
