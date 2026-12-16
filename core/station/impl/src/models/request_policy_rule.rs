@@ -421,11 +421,22 @@ impl RequestPolicyRuleEvaluator {
         request: &Arc<Request>,
         user_specifier: &UserSpecifier,
     ) -> Result<RequestApprovalSummary, MatchError> {
+        let active_user_ids = USER_REPOSITORY
+            .find_where(UserWhereClause {
+                statuses: Some(vec![UserStatus::Active]),
+                groups: None,
+                search_term: None,
+            })
+            .into_iter()
+            .map(|user| user.id)
+            .collect::<HashSet<UserId>>();
+
         let cast_approvals = self.find_matching_users::<(UserId, RequestApprovalStatus)>(
             request,
             request
                 .approvals
                 .iter()
+                .filter(|approval| active_user_ids.contains(&approval.approver_id))
                 .map(|approval| {
                     (
                         approval.approver_id.to_owned(),
@@ -440,21 +451,16 @@ impl RequestPolicyRuleEvaluator {
         let mut total_possible_approvers = self
             .find_matching_users::<()>(
                 request,
-                USER_REPOSITORY
-                    .find_where(UserWhereClause {
-                        statuses: Some(vec![UserStatus::Active]),
-                        groups: None,
-                        search_term: None,
-                    })
+                active_user_ids
                     .iter()
-                    .map(|user| (user.id.to_owned(), ()))
+                    .map(|user_id| (user_id.to_owned(), ()))
                     .collect::<Vec<(UserId, ())>>()
                     .as_slice(),
                 user_specifier,
             )?
             .len();
 
-        // This is to ensure that if users become inactive or the rule is misconfigured
+        // This is to ensure that if the rule is misconfigured
         // the total_possible_approvals is not less than the cast approvals.
         total_possible_approvers = cmp::max(cast_approvals.len(), total_possible_approvers);
 
