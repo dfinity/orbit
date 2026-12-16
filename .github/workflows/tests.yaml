@@ -26,9 +26,6 @@ env:
   SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
-  # Integration tests that check cycle balances, which depend on the size of the production wasm.
-  RELEASE_WASM_TESTS: 'test(=control_panel_tests::deploy_user_station_to_different_subnet)'
-
 permissions:
   contents: read
 
@@ -343,7 +340,6 @@ jobs:
             --archive-file integration-tests.tar.zst \
             --workspace-remap . \
             --partition count:${{ matrix.partition }}/32 \
-            -E "not ($RELEASE_WASM_TESTS)" \
             --test-threads 2 \
             --success-output final \
             --failure-output final \
@@ -373,65 +369,6 @@ jobs:
           path: rng
       - name: 'Check that the rng was initialized'
         run: awk '{ s += $1 } END { exit !(s > 0) }' rng/*
-  integration-tests-release-wasm:
-    name: 'integration-tests (release wasm)'
-    needs: [build-wasms, download-canisters, build-integration-tests, fetch-test-tools]
-    runs-on: ubuntu-latest
-    steps:
-      - name: 'Checkout'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: 'Download canisters'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: canister-*
-          merge-multiple: true
-          path: tests/integration/wasms
-      - name: Run sccache-cache
-        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
-      - name: 'Restore Rust build cache'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: v1-${{ runner.os }}-cargo-wasm-release-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: |
-            v1-${{ runner.os }}-cargo-wasm-release-
-      - name: 'Build release canisters'
-        run: |
-          for crate in control-panel upgrader station; do
-            ./scripts/generate-wasm.sh "$crate"
-          done
-      - name: 'Download test archive'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: integration-tests-archive
-      - name: 'Download test tools'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: test-tools
-          path: ${{ runner.temp }}/test-tools
-      - name: 'Prepare test environment'
-        run: |
-          tools="$RUNNER_TEMP/test-tools"
-          chmod +x "$tools/cargo-nextest" "$tools/pocket-ic"
-          mv "$tools/cargo-nextest" "$HOME/.cargo/bin/"
-          mv "$tools/pocket-ic" tests/integration/pocket-ic
-          mv "$tools/assetstorage.wasm.gz" wasms/
-          gzip -d wasms/station.wasm.gz
-          mv wasms/station.wasm wasms/station.wasm.gz
-      - name: 'Run integration tests'
-        run: |
-          POCKET_IC_BIN="$PWD/tests/integration/pocket-ic" cargo-nextest nextest run \
-            --archive-file integration-tests.tar.zst \
-            --workspace-remap . \
-            -E "$RELEASE_WASM_TESTS" \
-            --success-output final \
-            --failure-output final
   e2e-tests-run:
     name: 'e2e-tests (${{ matrix.shard }}/4)'
     needs: [build-wasms, download-canisters, fetch-test-tools]

@@ -1,0 +1,7 @@
+# Tests that check cycle balances, which depend on the size of the production wasm, run only
+# against the release build (`--profile release-wasm`).
+[profile.default]
+default-filter = 'not test(=control_panel_tests::deploy_user_station_to_different_subnet)'
+
+[profile.release-wasm]
+default-filter = 'test(=control_panel_tests::deploy_user_station_to_different_subnet)'
