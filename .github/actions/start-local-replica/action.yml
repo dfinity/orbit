@@ -30,4 +30,4 @@ runs:
         key: v1-${{ runner.os }}-icx-asset-0.29.0
     - name: 'Start local replica'
       shell: bash
-      run: dfx start --clean --system-canisters --host 127.0.0.1:4943 --background
+      run: dfx start --clean --system-canisters --host 127.0.0.1:4943 --background --artificial-delay 0
