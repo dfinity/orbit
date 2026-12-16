@@ -418,9 +418,9 @@ jobs:
           SKIP_DOCS_PORTAL: 'true'
       - name: Run e2e tests
         run: |
-          pnpm run test:e2e:run --shard=${{ matrix.shard }}/4 --pass-with-no-tests
+          pnpm run test:e2e:run --shard=${{ matrix.shard }}/4 --pass-with-no-tests --trace on
       - name: 'Upload e2e test results'
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-test-results-${{ matrix.shard }}
