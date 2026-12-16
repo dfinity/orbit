@@ -230,6 +230,20 @@ jobs:
           persist-credentials: false
       - name: 'Install nextest'
         uses: ./.github/actions/install-nextest
+      - name: 'Restore cargo registry'
+        id: cargo-registry
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: v1-${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
+      - name: 'Fetch cargo registry'
+        if: steps.cargo-registry.outputs.cache-hit != 'true'
+        env:
+          RUSTC_WRAPPER: ''
+        run: cargo fetch --locked
       - name: 'Fetch tools'
         run: |
           mkdir -p test-tools
@@ -355,7 +369,7 @@ jobs:
         run: awk '{ s += $1 } END { exit !(s > 0) }' rng/*
   e2e-tests-run:
     name: 'e2e-tests (${{ matrix.shard }}/4)'
-    needs: [merge-artifacts]
+    needs: [merge-artifacts, fetch-test-tools]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -373,6 +387,14 @@ jobs:
         with:
           name: integration-tests
           path: wasms
+      - name: 'Restore cargo registry'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: v1-${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
       - name: 'Start local replica'
         uses: ./.github/actions/start-local-replica
       - name: 'Install Dependencies'
