@@ -1,0 +1,57 @@
+name: 'Commit validation'
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - labeled
+  merge_group:
+    types: [checks_requested]
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate-commits:
+    name: 'validate-commits:required'
+    runs-on: ubuntu-latest
+    env:
+      TITLE: ${{ github.event.pull_request.title }}
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Conditional steps for commit message check
+      - if: ${{ github.event_name != 'pull_request' }}
+        name: 'Setup Python'
+        uses: ./.github/actions/setup-python
+      - if: ${{ github.event_name != 'pull_request' }}
+        name: 'Install Commitzen'
+        run: pip install -U commitizen
+      - if: ${{ github.event_name != 'pull_request' }}
+        name: 'Check Commit Messages'
+        run: cz check --rev-range HEAD
+      # Conditional step for pull request title check
+      - if: ${{ github.event_name == 'pull_request' }}
+        name: 'Check PR Title'
+        run: |
+          if [[ "$TITLE" =~ ^(feat|fix|chore|build|ci|docs|style|refactor|perf|test)(\([-a-zA-Z0-9,]+\))\!?\: ]]; then
+              echo "PR Title passes"
+          else
+              echo "PR Title does not match conventions:"
+              echo "   verb(scope): description"
+              echo "or for a breaking change:"
+              echo "   verb(scope)!: description"
+              echo "For scope, please use the affected rust crate name(s) or 'ci' for infrastructure changes."
+              exit 1
+          fi
