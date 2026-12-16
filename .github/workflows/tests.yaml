@@ -260,7 +260,7 @@ jobs:
         with:
           name: test-tools
           path: test-tools
-          retention-days: 1
+          retention-days: 10
           if-no-files-found: error
   integration-tests-run:
     name: 'integration-tests (${{ matrix.partition }}/32)'
@@ -352,7 +352,7 @@ jobs:
         with:
           name: integration-tests-rng-${{ matrix.partition }}
           path: rng
-          retention-days: 1
+          retention-days: 10
   integration-tests:
     name: 'integration-tests:required'
     needs: [integration-tests-run]
@@ -408,7 +408,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ms-playwright
-          key: v1-${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}
+          key: v1-${{ runner.os }}-${{ env.ImageOS }}-playwright-${{ env.PLAYWRIGHT_VERSION }}
       - name: 'Install Playwright browsers'
         run: |
           pnpm exec playwright install chromium firefox
@@ -421,6 +421,7 @@ jobs:
           SKIP_DOCS_PORTAL: 'true'
       - name: Run e2e tests
         run: |
+          pnpm exec playwright test --list | grep -qE '^Total: [1-9][0-9]* tests?'
           pnpm run test:e2e:run --shard=${{ matrix.shard }}/4 --pass-with-no-tests
       - name: 'Upload e2e test results'
         if: failure()
@@ -526,6 +527,7 @@ jobs:
         run: |
           echo y | ./scripts/deploy.sh --local # install
           curl "http://$(dfx canister id app_wallet).localhost:4943/" | grep "<title>Orbit Wallet</title>"
+          BUILD_MODE=local npx nx run wallet-dapp:create-artifacts # with the deployed canister IDs
           if [ "${{ matrix.after-install }}" = reset ]; then
             echo y | ./scripts/deploy.sh --local reset # uninstall and install
           else
