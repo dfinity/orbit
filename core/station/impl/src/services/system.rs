@@ -21,6 +21,7 @@ use crate::{
     },
     services::{
         change_canister::{ChangeCanisterService, CHANGE_CANISTER_SERVICE},
+        cycle_manager::CYCLE_MANAGER,
         disaster_recovery::DISASTER_RECOVERY_SERVICE,
         request::{RequestService, REQUEST_SERVICE},
         USER_SERVICE,
@@ -179,6 +180,8 @@ impl SystemService {
 
         let res = Self::do_update_system_info(&mut system_info, input).await;
 
+        // The running monitor follows the strategy that is stored, so both change together.
+        CYCLE_MANAGER.set_global_cycle_obtain_strategy(system_info.get_cycle_obtain_strategy());
         write_system_info(system_info);
 
         res

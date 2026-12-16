@@ -1110,6 +1110,9 @@ impl ExternalCanisterService {
         self.external_canister_repository
             .remove(&external_canister.key());
 
+        self.cycle_manager
+            .remove_canister(external_canister.canister_id);
+
         // Removes the read, change & fund permissions.
         self.permission_service
             .remove_permission(&Resource::ExternalCanister(

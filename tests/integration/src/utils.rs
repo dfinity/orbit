@@ -653,11 +653,20 @@ pub fn get_account_transfer_permission(
 }
 
 pub fn create_icp_account(env: &PocketIc, station_id: Principal, user_id: UuidDTO) -> AccountDTO {
+    create_icp_account_with_name(env, station_id, user_id, "test")
+}
+
+pub fn create_icp_account_with_name(
+    env: &PocketIc,
+    station_id: Principal,
+    user_id: UuidDTO,
+    name: &str,
+) -> AccountDTO {
     let icp = get_icp_asset(env, station_id, WALLET_ADMIN_USER);
 
     // create account
     let create_account_args = AddAccountOperationInput {
-        name: "test".to_string(),
+        name: name.to_string(),
         assets: vec![icp.id.clone()],
         read_permission: AllowDTO {
             auth_scope: station_api::AuthScopeDTO::Restricted,
