@@ -24,6 +24,6 @@ runs:
       with:
         path: ${{ env.STORE_PATH }}
         # To evict the cache, bump the key prefix from v1 to v2
-        key: v1-${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+        key: v1-${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
         restore-keys: |
           v1-${{ runner.os }}-pnpm-store-
