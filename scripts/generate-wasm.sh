@@ -62,9 +62,13 @@ if [ -n "$package_version" ]; then
   ./ic-wasm ./target/wasm32-unknown-unknown/release/$PACKAGE.wasm -o ./target/wasm32-unknown-unknown/release/$PACKAGE.wasm metadata app:version -d "$package_version" -v public
 fi
 
-echo Optimising wasm
-./ic-wasm ./target/wasm32-unknown-unknown/release/$PACKAGE.wasm -o ./target/wasm32-unknown-unknown/release/$PACKAGE-opt.wasm shrink
-./ic-wasm ./target/wasm32-unknown-unknown/release/$PACKAGE-opt.wasm -o ./target/wasm32-unknown-unknown/release/$PACKAGE-opt.wasm optimize O3
+if [ "${OPTIMIZE_WASM:-true}" = "true" ]; then
+  echo Optimising wasm
+  ./ic-wasm ./target/wasm32-unknown-unknown/release/$PACKAGE.wasm -o ./target/wasm32-unknown-unknown/release/$PACKAGE-opt.wasm shrink
+  ./ic-wasm ./target/wasm32-unknown-unknown/release/$PACKAGE-opt.wasm -o ./target/wasm32-unknown-unknown/release/$PACKAGE-opt.wasm optimize O3
+else
+  cp ./target/wasm32-unknown-unknown/release/$PACKAGE.wasm ./target/wasm32-unknown-unknown/release/$PACKAGE-opt.wasm
+fi
 
 echo Compressing wasm
 mkdir -p wasms

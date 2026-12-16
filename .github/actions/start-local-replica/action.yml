@@ -8,8 +8,21 @@ runs:
       uses: ./.github/actions/setup-node
     - name: 'Run sccache-cache'
       uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
+    - name: 'Restore dfx'
+      id: dfx-cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: |
+          ~/.local/share/dfx
+          ~/.cache/dfinity
+        key: v1-${{ runner.os }}-dfx-${{ hashFiles('dfx.json') }}
     - name: 'Install dfx'
+      if: steps.dfx-cache.outputs.cache-hit != 'true'
       uses: dfinity/setup-dfx@e50c04f104ee4285ec010f10609483cf41e4d365 # main (no tags/releases published)
+    - name: 'Add dfx to the path'
+      if: steps.dfx-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: echo "$HOME/.local/share/dfx/bin" >> "$GITHUB_PATH"
     - name: 'Restore icx-asset'
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:

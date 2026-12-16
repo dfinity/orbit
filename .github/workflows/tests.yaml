@@ -26,6 +26,9 @@ env:
   SCCACHE_GHA_ENABLED: 'true'
   RUSTC_WRAPPER: 'sccache'
 
+  # Integration tests that check cycle balances, which depend on the size of the production wasm.
+  RELEASE_WASM_TESTS: 'test(=control_panel_tests::deploy_user_station_to_different_subnet)'
+
 permissions:
   contents: read
 
@@ -75,6 +78,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      OPTIMIZE_WASM: 'false'
     strategy:
       matrix:
         include:
@@ -91,9 +96,17 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: 'Restore built canister'
+        id: wasm
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tests/integration/wasms/${{ matrix.canister }}.wasm.gz
+          key: v1-${{ runner.os }}-wasm-${{ matrix.canister }}-test-profile-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'scripts/generate-wasm.sh', 'core/**', 'libs/**', 'tests/canister/**') }}
       - name: Run sccache-cache
+        if: steps.wasm.outputs.cache-hit != 'true'
         uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
       - name: 'Restore Rust build cache'
+        if: steps.wasm.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -101,10 +114,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: v1-${{ runner.os }}-cargo-wasm-${{ matrix.canister }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: v1-${{ runner.os }}-cargo-wasm-test-profile-${{ matrix.canister }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            v1-${{ runner.os }}-cargo-wasm-${{ matrix.canister }}-
+            v1-${{ runner.os }}-cargo-wasm-test-profile-${{ matrix.canister }}-
       - name: 'Build Package'
+        if: steps.wasm.outputs.cache-hit != 'true'
         run: ./scripts/generate-wasm.sh ${{ matrix.crate }}
       - name: 'Prepare artifacts'
         run: |
@@ -113,7 +127,7 @@ jobs:
       - name: 'Upload Artifacts'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: integration-tests-${{ matrix.canister }}
+          name: canister-${{ matrix.canister }}
           path: artifacts/${{ matrix.canister }}.wasm.gz
           retention-days: 10
           if-no-files-found: error
@@ -145,19 +159,10 @@ jobs:
       - name: 'Upload Artifacts'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: integration-tests-${{ matrix.canister }}
+          name: canister-${{ matrix.canister }}
           path: artifacts/${{ matrix.canister }}.wasm.gz
           retention-days: 10
           if-no-files-found: error
-  merge-artifacts:
-    runs-on: ubuntu-latest
-    needs: [build-wasms, download-canisters]
-    steps:
-      - name: Merge Artifacts
-        uses: actions/upload-artifact/merge@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: integration-tests
-          pattern: integration-tests-*
   build-dapps:
     name: Build frontend artifacts
     runs-on: ubuntu-latest
@@ -262,7 +267,7 @@ jobs:
           if-no-files-found: error
   integration-tests-run:
     name: 'integration-tests (${{ matrix.partition }}/32)'
-    needs: [merge-artifacts, build-integration-tests, fetch-test-tools]
+    needs: [build-wasms, download-canisters, build-integration-tests, fetch-test-tools]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -310,7 +315,8 @@ jobs:
       - name: 'Download canisters'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: integration-tests
+          pattern: canister-*
+          merge-multiple: true
           path: tests/integration/wasms
       - name: 'Download test archive'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -337,6 +343,7 @@ jobs:
             --archive-file integration-tests.tar.zst \
             --workspace-remap . \
             --partition count:${{ matrix.partition }}/32 \
+            -E "not ($RELEASE_WASM_TESTS)" \
             --test-threads 2 \
             --success-output final \
             --failure-output final \
@@ -366,9 +373,68 @@ jobs:
           path: rng
       - name: 'Check that the rng was initialized'
         run: awk '{ s += $1 } END { exit !(s > 0) }' rng/*
+  integration-tests-release-wasm:
+    name: 'integration-tests (release wasm)'
+    needs: [build-wasms, download-canisters, build-integration-tests, fetch-test-tools]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 'Download canisters'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: canister-*
+          merge-multiple: true
+          path: tests/integration/wasms
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
+      - name: 'Restore Rust build cache'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-wasm-release-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-wasm-release-
+      - name: 'Build release canisters'
+        run: |
+          for crate in control-panel upgrader station; do
+            ./scripts/generate-wasm.sh "$crate"
+          done
+      - name: 'Download test archive'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: integration-tests-archive
+      - name: 'Download test tools'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: test-tools
+          path: ${{ runner.temp }}/test-tools
+      - name: 'Prepare test environment'
+        run: |
+          tools="$RUNNER_TEMP/test-tools"
+          chmod +x "$tools/cargo-nextest" "$tools/pocket-ic"
+          mv "$tools/cargo-nextest" "$HOME/.cargo/bin/"
+          mv "$tools/pocket-ic" tests/integration/pocket-ic
+          mv "$tools/assetstorage.wasm.gz" wasms/
+          gzip -d wasms/station.wasm.gz
+          mv wasms/station.wasm wasms/station.wasm.gz
+      - name: 'Run integration tests'
+        run: |
+          POCKET_IC_BIN="$PWD/tests/integration/pocket-ic" cargo-nextest nextest run \
+            --archive-file integration-tests.tar.zst \
+            --workspace-remap . \
+            -E "$RELEASE_WASM_TESTS" \
+            --success-output final \
+            --failure-output final
   e2e-tests-run:
     name: 'e2e-tests (${{ matrix.shard }}/4)'
-    needs: [merge-artifacts, fetch-test-tools]
+    needs: [build-wasms, download-canisters, fetch-test-tools]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -384,7 +450,8 @@ jobs:
       - name: 'Download Artifacts'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: integration-tests
+          pattern: canister-*
+          merge-multiple: true
           path: wasms
       - name: 'Restore cargo registry'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -417,9 +484,9 @@ jobs:
           SKIP_DOCS_PORTAL: 'true'
       - name: Run e2e tests
         run: |
-          pnpm run test:e2e:run --shard=${{ matrix.shard }}/4 --pass-with-no-tests --trace on
+          pnpm run test:e2e:run --shard=${{ matrix.shard }}/4 --pass-with-no-tests
       - name: 'Upload e2e test results'
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-test-results-${{ matrix.shard }}
@@ -438,7 +505,7 @@ jobs:
         run: test "${{ needs.e2e-tests-run.result }}" = success
   deployment-test:
     name: 'deployment-test:required'
-    needs: [merge-artifacts]
+    needs: [build-wasms, download-canisters]
     runs-on: ubuntu-latest
     env:
       USE_CACHED_WASMS: 'true'
@@ -450,7 +517,8 @@ jobs:
       - name: 'Download Artifacts'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: integration-tests
+          pattern: canister-*
+          merge-multiple: true
           path: wasms
       - name: 'Start local replica'
         uses: ./.github/actions/start-local-replica
@@ -461,7 +529,7 @@ jobs:
           curl http://werw6-ayaaa-aaaaa-774aa-cai.localhost:4943/ | grep "<title>Orbit Wallet</title>"
   deployment-test-replica:
     name: 'deployment-test-replica:required'
-    needs: [merge-artifacts]
+    needs: [build-wasms, download-canisters]
     runs-on: ubuntu-latest
     env:
       USE_CACHED_WASMS: 'true'
@@ -473,7 +541,8 @@ jobs:
       - name: 'Download Artifacts'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: integration-tests
+          pattern: canister-*
+          merge-multiple: true
           path: wasms
       - name: 'Start local replica'
         uses: ./.github/actions/start-local-replica
@@ -482,10 +551,14 @@ jobs:
       - name: 'Test local deployment'
         run: |
           curl http://werw6-ayaaa-aaaaa-774aa-cai.localhost:4943/ | grep "<title>Orbit Wallet</title>"
-  prod-deployment-test:
-    name: 'prod-deployment-test:required'
-    needs: [merge-artifacts, build-dapps]
+  prod-deployment-test-run:
+    name: 'prod-deployment-test (${{ matrix.after-install }})'
+    needs: [build-wasms, download-canisters, build-dapps]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        after-install: [upgrade, reset]
     env:
       REUSE_ARTIFACTS: 'true'
     steps:
@@ -496,7 +569,8 @@ jobs:
       - name: 'Download canisters'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: integration-tests
+          pattern: canister-*
+          merge-multiple: true
           path: canisters
       - name: 'Download frontend artifacts'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -515,7 +589,17 @@ jobs:
         run: |
           echo y | ./scripts/deploy.sh --local # install
           curl "http://$(dfx canister id app_wallet).localhost:4943/" | grep "<title>Orbit Wallet</title>"
-          echo y | ./scripts/deploy.sh --local # upgrade
+          if [ "${{ matrix.after-install }}" = reset ]; then
+            echo y | ./scripts/deploy.sh --local reset # uninstall and install
+          else
+            echo y | ./scripts/deploy.sh --local # upgrade
+          fi
           curl "http://$(dfx canister id app_wallet).localhost:4943/" | grep "<title>Orbit Wallet</title>"
-          echo y | ./scripts/deploy.sh --local reset # uninstall and install
-          curl "http://$(dfx canister id app_wallet).localhost:4943/" | grep "<title>Orbit Wallet</title>"
+  prod-deployment-test:
+    name: 'prod-deployment-test:required'
+    needs: [prod-deployment-test-run]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Check deployments'
+        run: test "${{ needs.prod-deployment-test-run.result }}" = success
