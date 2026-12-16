@@ -116,7 +116,13 @@ fn do_failed_system_upgrade(
 
     // check that the station upgrade request is failed
     match request_status {
-        RequestStatusDTO::Failed { reason } => assert!(reason.unwrap().contains(expected_reason)),
+        RequestStatusDTO::Failed { reason } => {
+            let reason = reason.unwrap();
+            assert!(
+                reason.contains(expected_reason),
+                "unexpected failure reason: {reason}"
+            );
+        }
         _ => panic!("Unexpected request status: {request_status:?}"),
     };
 

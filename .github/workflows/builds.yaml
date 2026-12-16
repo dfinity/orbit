@@ -5,7 +5,6 @@ on:
   pull_request:
     types:
       - opened
-      - edited
       - reopened
       - synchronize
       - labeled
@@ -51,3 +50,58 @@ jobs:
       - name: 'Built hash'
         run: |
           cat artifacts/${{ matrix.project }}/${{ matrix.artifact }}.sha256
+      - name: 'Upload artifact'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.project }}
+          path: artifacts/${{ matrix.project }}/${{ matrix.artifact }}
+          retention-days: 1
+          if-no-files-found: error
+  integration-tests-release-wasm:
+    name: 'integration-tests (release wasm)'
+    needs: [deterministic-build]
+    runs-on: ubuntu-latest
+    env:
+      POCKET_IC_SHA256: '91405ba12fe8a8402cd5903fb43f5927771a5493a970cfcf3ae0dfbd8bdb45ac'
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 'Download release canisters'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: wasms
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
+      - name: 'Restore Rust build cache'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-integration-tests-release-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-integration-tests-release-wasm-
+      - name: 'Install nextest'
+        uses: ./.github/actions/install-nextest
+      - name: 'Prepare test environment'
+        run: |
+          ./scripts/generate-wasm.sh test_canister
+          for canister in icp_ledger:ledger-canister icp_index:ic-icp-index-canister cmc:cycles-minting-canister icrc1_ledger:ic-icrc1-ledger; do
+            ./scripts/download-nns-canister-wasm.sh "${canister%%:*}" "${canister##*:}"
+          done
+          ./scripts/download-asset-canister-wasm.sh
+          POCKET_IC_SERVER_VERSION=$(grep -oP '^POCKET_IC_SERVER_VERSION="\K[^"]+' scripts/run-integration-tests.sh)
+          curl -sfL --retry 3 -o pocket-ic.gz "https://github.com/dfinity/pocketic/releases/download/${POCKET_IC_SERVER_VERSION}/pocket-ic-x86_64-linux.gz"
+          echo "${POCKET_IC_SHA256}  pocket-ic.gz" | sha256sum -c -
+          gunzip -c pocket-ic.gz > tests/integration/pocket-ic
+          chmod +x tests/integration/pocket-ic
+          gzip -d wasms/station.wasm.gz
+          mv wasms/station.wasm wasms/station.wasm.gz
+      - name: 'Run integration tests'
+        run: POCKET_IC_BIN="$PWD/tests/integration/pocket-ic" cargo nextest run --locked --package integration-tests --profile release-wasm --success-output final --failure-output final

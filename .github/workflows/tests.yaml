@@ -4,7 +4,6 @@ on:
   pull_request:
     types:
       - opened
-      - edited
       - reopened
       - synchronize
       - labeled
@@ -40,6 +39,17 @@ jobs:
           persist-credentials: false
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
+      - name: 'Restore Rust build cache'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-test-rust-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-test-rust-
       - name: 'Test cargo crates'
         run: cargo test --locked --workspace --exclude integration-tests
   test-node:
@@ -59,11 +69,13 @@ jobs:
         run: |
           pnpm test -- --run
 
-  # Github Actions only supports jobs to be run in parallel, not steps, so we have to build the packages in
-  # separate jobs from the integration tests execution to speed up the build.
   build-wasms:
     name: Build canister
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      OPTIMIZE_WASM: 'false'
     strategy:
       matrix:
         include:
@@ -73,23 +85,45 @@ jobs:
             canister: upgrader
           - crate: station
             canister: station
+          - crate: test_canister
+            canister: test_canister
     steps:
       - name: 'Checkout'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: 'Restore built canister'
+        id: wasm
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tests/integration/wasms/${{ matrix.canister }}.wasm.gz
+          key: v1-${{ runner.os }}-wasm-${{ matrix.canister }}-${{ hashFiles('.github/workflows/tests.yaml', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'scripts/generate-wasm.sh', 'core/**', 'libs/**', 'tests/canister/**') }}
       - name: Run sccache-cache
+        if: steps.wasm.outputs.cache-hit != 'true'
         uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
+      - name: 'Restore Rust build cache'
+        if: steps.wasm.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-wasm-test-profile-${{ matrix.canister }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-wasm-test-profile-${{ matrix.canister }}-
       - name: 'Build Package'
+        if: steps.wasm.outputs.cache-hit != 'true'
         run: ./scripts/generate-wasm.sh ${{ matrix.crate }}
       - name: 'Prepare artifacts'
         run: |
           mkdir -p artifacts
-          mv tests/integration/wasms/* artifacts
+          cp tests/integration/wasms/${{ matrix.canister }}.wasm.gz artifacts/
       - name: 'Upload Artifacts'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: integration-tests-${{ matrix.canister }}
+          name: canister-${{ matrix.canister }}
           path: artifacts/${{ matrix.canister }}.wasm.gz
           retention-days: 10
           if-no-files-found: error
@@ -121,107 +155,310 @@ jobs:
       - name: 'Upload Artifacts'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: integration-tests-${{ matrix.canister }}
+          name: canister-${{ matrix.canister }}
           path: artifacts/${{ matrix.canister }}.wasm.gz
           retention-days: 10
           if-no-files-found: error
-  merge-artifacts:
-    runs-on: ubuntu-latest
-    needs: [build-wasms, download-canisters]
-    steps:
-      - name: Merge Artifacts
-        uses: actions/upload-artifact/merge@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: integration-tests
-          pattern: integration-tests-*
-  integration-tests:
-    name: 'integration-tests:required'
-    needs: [merge-artifacts]
+  build-dapps:
+    name: Build frontend artifacts
     runs-on: ubuntu-latest
     env:
-      BUILD_WASMS: 'false'
-      DOWNLOAD_NNS_CANISTERS: 'false'
+      BUILD_MODE: local
     steps:
       - name: 'Checkout'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Run sccache-cache
-        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
-      - name: 'Download Artifacts'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: integration-tests
-          path: tests/integration/wasms
-      - name: Build test canister
-        run: |
-          ./scripts/generate-wasm.sh test_canister
-      - name: Run integration tests
-        run: |
-          ./scripts/run-integration-tests.sh 2> >(tee logs.txt >&2)
-          grep "rng succesfully initialized" logs.txt
-          ! grep "canister reports healthy already before its initialization has finished" logs.txt
-  e2e-tests:
-    name: 'e2e-tests:required'
-    needs: [merge-artifacts]
-    runs-on: ubuntu-latest
-    steps:
-      - name: 'Checkout'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Run sccache-cache
-        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
-      - name: 'Download Artifacts'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: integration-tests
-          path: wasms
-      - name: 'Install dfx'
-        uses: dfinity/setup-dfx@e50c04f104ee4285ec010f10609483cf41e4d365 # main (no tags/releases published)
       - name: 'Setup Node'
         uses: ./.github/actions/setup-node
       - name: 'Install Dependencies'
+        run: pnpm install --frozen-lockfile
+      - name: 'Build artifacts'
+        run: |
+          npx nx run wallet-dapp:create-artifacts
+          npx nx run docs-portal:create-artifacts
+      - name: 'Upload Artifacts'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frontend-artifacts
+          path: |
+            artifacts/wallet-dapp/wallet-dapp.tar.gz
+            artifacts/docs-portal/docs-portal.tar.gz
+          retention-days: 10
+          if-no-files-found: error
+  build-integration-tests:
+    name: Build integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run sccache-cache
+        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
+      - name: 'Restore Rust build cache'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: v1-${{ runner.os }}-cargo-integration-tests-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            v1-${{ runner.os }}-cargo-integration-tests-
+      - name: 'Install nextest'
+        uses: ./.github/actions/install-nextest
+      - name: 'Build test archive'
+        run: cargo nextest archive --locked --package integration-tests --archive-file integration-tests.tar.zst
+      - name: 'Upload test archive'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: integration-tests-archive
+          path: integration-tests.tar.zst
+          retention-days: 10
+          if-no-files-found: error
+  fetch-test-tools:
+    name: Fetch test tools
+    runs-on: ubuntu-latest
+    env:
+      POCKET_IC_SHA256: '91405ba12fe8a8402cd5903fb43f5927771a5493a970cfcf3ae0dfbd8bdb45ac'
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 'Install nextest'
+        uses: ./.github/actions/install-nextest
+      - name: 'Restore cargo registry'
+        id: cargo-registry
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: v1-${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
+      - name: 'Fetch cargo registry'
+        if: steps.cargo-registry.outputs.cache-hit != 'true'
+        env:
+          RUSTC_WRAPPER: ''
+        run: cargo fetch --locked
+      - name: 'Fetch tools'
+        run: |
+          mkdir -p test-tools
+          cp "$HOME/.cargo/bin/cargo-nextest" test-tools/
+          POCKET_IC_SERVER_VERSION=$(grep -oP '^POCKET_IC_SERVER_VERSION="\K[^"]+' scripts/run-integration-tests.sh)
+          curl -sfL --retry 3 -o pocket-ic.gz "https://github.com/dfinity/pocketic/releases/download/${POCKET_IC_SERVER_VERSION}/pocket-ic-x86_64-linux.gz"
+          echo "${POCKET_IC_SHA256}  pocket-ic.gz" | sha256sum -c -
+          gunzip -c pocket-ic.gz > test-tools/pocket-ic
+          ./scripts/download-asset-canister-wasm.sh
+          mv wasms/assetstorage.wasm.gz test-tools/
+      - name: 'Upload test tools'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-tools
+          path: test-tools
+          retention-days: 10
+          if-no-files-found: error
+  integration-tests-run:
+    name: 'integration-tests (${{ matrix.partition }}/32)'
+    needs: [build-wasms, download-canisters, build-integration-tests, fetch-test-tools]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        partition:
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+          ]
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 'Download canisters'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: canister-*
+          merge-multiple: true
+          path: tests/integration/wasms
+      - name: 'Download test archive'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: integration-tests-archive
+      - name: 'Download test tools'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: test-tools
+          path: ${{ runner.temp }}/test-tools
+      - name: 'Prepare test environment'
+        run: |
+          tools="$RUNNER_TEMP/test-tools"
+          chmod +x "$tools/cargo-nextest" "$tools/pocket-ic"
+          mv "$tools/cargo-nextest" "$HOME/.cargo/bin/"
+          mv "$tools/pocket-ic" tests/integration/pocket-ic
+          mv "$tools/assetstorage.wasm.gz" wasms/
+          gzip -d wasms/station.wasm.gz
+          mv wasms/station.wasm wasms/station.wasm.gz
+      - name: 'Run integration tests'
+        run: |
+          set -o pipefail
+          POCKET_IC_BIN="$PWD/tests/integration/pocket-ic" cargo-nextest nextest run \
+            --archive-file integration-tests.tar.zst \
+            --workspace-remap . \
+            --partition count:${{ matrix.partition }}/32 \
+            --test-threads 2 \
+            --success-output final \
+            --failure-output final \
+            --no-tests warn 2>&1 | tee logs.txt
+          if grep -q "canister reports healthy already before its initialization has finished" logs.txt; then exit 1; fi
+          mkdir -p rng
+          grep -c "rng succesfully initialized" logs.txt > rng/${{ matrix.partition }} || true
+      - name: 'Upload rng check'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: integration-tests-rng-${{ matrix.partition }}
+          path: rng
+          retention-days: 10
+  integration-tests:
+    name: 'integration-tests:required'
+    needs: [integration-tests-run]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Check partitions'
+        run: test "${{ needs.integration-tests-run.result }}" = success
+      - name: 'Download rng checks'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: integration-tests-rng-*
+          merge-multiple: true
+          path: rng
+      - name: 'Check that the rng was initialized'
+        run: awk '{ s += $1 } END { exit !(s > 0) }' rng/*
+  e2e-tests-run:
+    name: 'e2e-tests (${{ matrix.shard }}/4)'
+    needs: [build-wasms, download-canisters, fetch-test-tools]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      USE_CACHED_WASMS: 'true'
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 'Download Artifacts'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: canister-*
+          merge-multiple: true
+          path: wasms
+      - name: 'Restore cargo registry'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: v1-${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
+      - name: 'Start local replica'
+        uses: ./.github/actions/start-local-replica
+      - name: 'Install Dependencies'
         run: |
           pnpm install --frozen-lockfile
-      - name: Build test canister
-        run: |
-          ./scripts/generate-wasm.sh test_canister
-      # Install the browsers the e2e projects use together with their OS packages, so that
-      # a new runner image (ubuntu-latest moves between Ubuntu releases) cannot leave them
-      # without the system libraries they need.
+          echo "PLAYWRIGHT_VERSION=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_ENV"
+      - name: 'Restore Playwright browsers'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: v1-${{ runner.os }}-${{ env.ImageOS }}-playwright-${{ env.PLAYWRIGHT_VERSION }}
       - name: 'Install Playwright browsers'
         run: |
-          pnpm exec playwright install --with-deps chromium firefox
+          pnpm exec playwright install chromium firefox
+          if ! node -e "const { chromium, firefox } = require('@playwright/test'); (async () => { for (const b of [chromium, firefox]) await (await b.launch()).close(); })().catch((e) => { console.error(e.message); process.exit(1); });"; then
+            pnpm exec playwright install-deps chromium firefox
+          fi
+      - name: 'Deploy'
+        run: ./orbit --init
+        env:
+          SKIP_DOCS_PORTAL: 'true'
       - name: Run e2e tests
         run: |
-          pnpm run test:e2e
+          pnpm exec playwright test --list | grep -qE '^Total: [1-9][0-9]* tests?'
+          pnpm run test:e2e:run --shard=${{ matrix.shard }}/4 --pass-with-no-tests
       - name: 'Upload e2e test results'
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: e2e-test-results
+          name: e2e-test-results-${{ matrix.shard }}
           path: |
             playwright-report
             test-results
           retention-days: 10
           if-no-files-found: ignore
+  e2e-tests:
+    name: 'e2e-tests:required'
+    needs: [e2e-tests-run]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Check shards'
+        run: test "${{ needs.e2e-tests-run.result }}" = success
   deployment-test:
     name: 'deployment-test:required'
+    needs: [build-wasms, download-canisters]
     runs-on: ubuntu-latest
+    env:
+      USE_CACHED_WASMS: 'true'
     steps:
       - name: 'Checkout'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: 'Setup Node'
-        uses: ./.github/actions/setup-node
-      - name: 'Run sccache-cache'
-        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
-      - name: 'Install dfx'
-        uses: dfinity/setup-dfx@e50c04f104ee4285ec010f10609483cf41e4d365 # main (no tags/releases published)
-      - name: 'Start PocketIC'
-        run: dfx start --clean --system-canisters --host 127.0.0.1:4943 --background
+      - name: 'Download Artifacts'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: canister-*
+          merge-multiple: true
+          path: wasms
+      - name: 'Start local replica'
+        uses: ./.github/actions/start-local-replica
       - name: 'Perform local deployment'
         run: ./orbit --init
       - name: 'Test local deployment'
@@ -229,56 +466,78 @@ jobs:
           curl http://werw6-ayaaa-aaaaa-774aa-cai.localhost:4943/ | grep "<title>Orbit Wallet</title>"
   deployment-test-replica:
     name: 'deployment-test-replica:required'
+    needs: [build-wasms, download-canisters]
     runs-on: ubuntu-latest
+    env:
+      USE_CACHED_WASMS: 'true'
     steps:
       - name: 'Checkout'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: 'Setup Node'
-        uses: ./.github/actions/setup-node
-      - name: 'Run sccache-cache'
-        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
-      - name: 'Install dfx'
-        uses: dfinity/setup-dfx@e50c04f104ee4285ec010f10609483cf41e4d365 # main (no tags/releases published)
+      - name: 'Download Artifacts'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: canister-*
+          merge-multiple: true
+          path: wasms
       - name: 'Start local replica'
-        run: dfx start --clean --system-canisters --host 127.0.0.1:4943 --background
+        uses: ./.github/actions/start-local-replica
       - name: 'Perform local deployment'
         run: ./orbit --init
       - name: 'Test local deployment'
         run: |
           curl http://werw6-ayaaa-aaaaa-774aa-cai.localhost:4943/ | grep "<title>Orbit Wallet</title>"
-  prod-deployment-test:
-    name: 'prod-deployment-test:required'
+  prod-deployment-test-run:
+    name: 'prod-deployment-test (${{ matrix.after-install }})'
+    needs: [build-wasms, download-canisters, build-dapps]
     runs-on: ubuntu-latest
-    services:
-      docker:
-        image: docker:dind
-        options: --privileged # Enable Docker in Docker
-        volumes:
-          - /var/run/docker.sock:/var/run/docker.sock:ro
+    strategy:
+      fail-fast: false
+      matrix:
+        after-install: [upgrade, reset]
+    env:
+      REUSE_ARTIFACTS: 'true'
     steps:
       - name: 'Checkout'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: 'Setup Docker'
+      - name: 'Download canisters'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: canister-*
+          merge-multiple: true
+          path: canisters
+      - name: 'Download frontend artifacts'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: frontend-artifacts
+          path: artifacts
+      - name: 'Prepare artifacts'
         run: |
-          docker info # Check if Docker is running
-      - name: 'Setup Node'
-        uses: ./.github/actions/setup-node
-      - name: 'Run sccache-cache'
-        uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
-      - name: 'Install dfx'
-        uses: dfinity/setup-dfx@e50c04f104ee4285ec010f10609483cf41e4d365 # main (no tags/releases published)
+          mkdir -p artifacts/station artifacts/upgrader artifacts/control-panel
+          mv canisters/station.wasm.gz artifacts/station/
+          mv canisters/upgrader.wasm.gz artifacts/upgrader/
+          mv canisters/control_panel.wasm.gz artifacts/control-panel/
       - name: 'Start local replica'
-        run: dfx start --clean --system-canisters --host 127.0.0.1:4943 --background
+        uses: ./.github/actions/start-local-replica
       - name: 'Test prod deployment script'
         run: |
           echo y | ./scripts/deploy.sh --local # install
           curl "http://$(dfx canister id app_wallet).localhost:4943/" | grep "<title>Orbit Wallet</title>"
-          export REUSE_ARTIFACTS=true
-          echo y | ./scripts/deploy.sh --local # upgrade
+          BUILD_MODE=local npx nx run wallet-dapp:create-artifacts # with the deployed canister IDs
+          if [ "${{ matrix.after-install }}" = reset ]; then
+            echo y | ./scripts/deploy.sh --local reset # uninstall and install
+          else
+            echo y | ./scripts/deploy.sh --local # upgrade
+          fi
           curl "http://$(dfx canister id app_wallet).localhost:4943/" | grep "<title>Orbit Wallet</title>"
-          echo y | ./scripts/deploy.sh --local reset # uninstall and install
-          curl "http://$(dfx canister id app_wallet).localhost:4943/" | grep "<title>Orbit Wallet</title>"
+  prod-deployment-test:
+    name: 'prod-deployment-test:required'
+    needs: [prod-deployment-test-run]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Check deployments'
+        run: test "${{ needs.prod-deployment-test-run.result }}" = success

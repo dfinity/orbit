@@ -1,0 +1,8 @@
+# Tests whose outcome depends on the size of the production wasm (cycle balances after an install,
+# the install_code instruction rate limit) run only against the release build
+# (`--profile release-wasm`).
+[profile.default]
+default-filter = 'not (test(=control_panel_tests::deploy_user_station_to_different_subnet) | test(=system_upgrade_tests::failed_station_upgrade))'
+
+[profile.release-wasm]
+default-filter = 'test(=control_panel_tests::deploy_user_station_to_different_subnet) | test(=system_upgrade_tests::failed_station_upgrade)'

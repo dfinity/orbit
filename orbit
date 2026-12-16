@@ -75,16 +75,17 @@ function exec_function() {
 
 # Builds the canister and generates the WASM file
 function build_wasm() {
-  local canister_name=$1
+  local package_name=$1
+  local wasm_name=${2:-$1}
   local force=${USE_CACHED_WASMS:-false}
 
   # Check if the force flag is set to true
   if [[ "$force" == "false" ]]; then
-    echo "Generating WASM file for $canister_name..."
-    ./scripts/generate-wasm.sh $canister_name
-  elif [ ! -f ./wasms/$canister_name.wasm.gz ]; then
-    echo "WASM file for $canister_name not found, generating..."
-    ./scripts/generate-wasm.sh $canister_name
+    echo "Generating WASM file for $package_name..."
+    ./scripts/generate-wasm.sh $package_name
+  elif [ ! -f ./wasms/$wasm_name.wasm.gz ]; then
+    echo "WASM file for $wasm_name not found, generating..."
+    ./scripts/generate-wasm.sh $package_name
   fi
 }
 
@@ -177,8 +178,8 @@ function install_control_panel() {
   icx-asset --pem $IDENTITY_PEM_PATH --replica $(get_replica_url) upload $wasm_chunk_store_id ./wasms/station.wasm.gz
 
   dfx canister create --specified-id $CANISTER_ID_CONTROL_PANEL control_panel
-  dfx build control_panel
-  dfx canister install control_panel
+  build_wasm control-panel control_panel
+  dfx canister install control_panel --wasm ./wasms/control_panel.wasm.gz
   dfx canister call control_panel upload_canister_modules --argument-file <(echo "(record { upgrader_wasm_module = opt blob \"$upgrader_wasm_module_bytes\"; station_wasm_module = null; station_wasm_module_extra_chunks = null; })")
   dfx canister call control_panel upload_canister_modules --argument-file <(echo "(record { upgrader_wasm_module = null; station_wasm_module = opt vec {}; station_wasm_module_extra_chunks = opt opt record { store_canister = principal\"$wasm_chunk_store_id\"; extra_chunks_key = \"/station.wasm.gz\"; wasm_module_hash = blob\"$station_wasm_module_hash\" } })")
 }
@@ -203,8 +204,8 @@ function upgrade_control_panel() {
   wasm_chunk_store_id=$(dfx canister id wasm_chunk_store)
   icx-asset --pem $IDENTITY_PEM_PATH --replica $(get_replica_url) upload $wasm_chunk_store_id ./wasms/station.wasm.gz
 
-  dfx build control_panel
-  dfx canister install control_panel --mode upgrade --yes
+  build_wasm control-panel control_panel
+  dfx canister install control_panel --wasm ./wasms/control_panel.wasm.gz --mode upgrade --yes
   dfx canister call control_panel upload_canister_modules --argument-file <(echo "(record { upgrader_wasm_module = opt blob \"$upgrader_wasm_module_bytes\"; station_wasm_module = null; station_wasm_module_extra_chunks = null; })")
   dfx canister call control_panel upload_canister_modules --argument-file <(echo "(record { upgrader_wasm_module = null; station_wasm_module = null; station_wasm_module_extra_chunks = opt opt record { store_canister = principal\"$wasm_chunk_store_id\"; extra_chunks_key = \"/station.wasm.gz\"; wasm_module_hash = blob\"$station_wasm_module_hash\" } })")
 }
@@ -371,7 +372,9 @@ while [[ $# -gt 0 ]]; do
     exec_function setup_system_canisters_post
     exec_function setup_control_panel
     exec_function setup_app_wallet
-    exec_function setup_docs_portal
+    if [[ "${SKIP_DOCS_PORTAL:-false}" != "true" ]]; then
+      exec_function setup_docs_portal
+    fi
     echo
     ;;
   --init-control-panel)
