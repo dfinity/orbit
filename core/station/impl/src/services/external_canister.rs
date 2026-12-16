@@ -68,6 +68,14 @@ lazy_static! {
 
 const CREATE_CANISTER_CYCLES: u128 = 2_250_000_000_000; // fee sufficient to create canisters on any ICP mainnet subnet
 
+/// Whether a configuration pass of an external canister's permissions and request policies
+/// only runs the checks of each change or also stores it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigureMode {
+    ValidateOnly,
+    Write,
+}
+
 #[derive(Default, Debug)]
 pub struct ExternalCanisterService {
     cycle_manager: Arc<CycleManager>,
@@ -516,39 +524,41 @@ impl ExternalCanisterService {
             }
         };
 
+        // maps from create to update types to reuse the same configuration logic
+        let permissions = ExternalCanisterPermissionsUpdateInput {
+            read: Some(input.permissions.read),
+            change: Some(input.permissions.change),
+            calls: Some(ExternalCanisterChangeCallPermissionsInput::ReplaceAllBy(
+                input.permissions.calls,
+            )),
+        };
+        let request_policies = ExternalCanisterRequestPoliciesUpdateInput {
+            change: Some(input.request_policies.change),
+            calls: Some(
+                ExternalCanisterChangeCallRequestPoliciesInput::ReplaceAllBy(
+                    input.request_policies.calls,
+                ),
+            ),
+        };
+
+        self.configure_external_canister_access(
+            &external_canister,
+            Some(&permissions),
+            Some(&request_policies),
+            ConfigureMode::ValidateOnly,
+        )?;
+
         self.external_canister_repository
             .insert(external_canister.key(), external_canister.clone());
 
-        self.configure_external_canister_permissions(
+        self.configure_external_canister_access(
             &external_canister,
-            // maps from create to update type to reuse the same permission configuration logic
-            ExternalCanisterPermissionsUpdateInput {
-                read: Some(input.permissions.read),
-                change: Some(input.permissions.change),
-                calls: Some(ExternalCanisterChangeCallPermissionsInput::ReplaceAllBy(
-                    input.permissions.calls,
-                )),
-            },
+            Some(&permissions),
+            Some(&request_policies),
+            ConfigureMode::Write,
         )
         .inspect_err(|_| {
-            // remove the external canister if the permission configuration failed
-            self.external_canister_repository
-                .remove(&external_canister.key());
-        })?;
-        self.configure_external_canister_request_policies(
-            &external_canister,
-            // maps from create to update type to reuse the same request policy configuration logic
-            ExternalCanisterRequestPoliciesUpdateInput {
-                change: Some(input.request_policies.change),
-                calls: Some(
-                    ExternalCanisterChangeCallRequestPoliciesInput::ReplaceAllBy(
-                        input.request_policies.calls,
-                    ),
-                ),
-            },
-        )
-        .inspect_err(|_| {
-            // remove the external canister if the request policy configuration failed
+            // remove the external canister if the configuration failed
             self.external_canister_repository
                 .remove(&external_canister.key());
         })?;
@@ -571,21 +581,127 @@ impl ExternalCanisterService {
         external_canister.update_with(input.clone());
         external_canister.validate()?;
 
+        self.configure_external_canister_access(
+            &external_canister,
+            input.permissions.as_ref(),
+            input.request_policies.as_ref(),
+            ConfigureMode::ValidateOnly,
+        )?;
+
         self.external_canister_repository
             .insert(external_canister.key(), external_canister.clone());
 
-        if let Some(updated_permissions) = input.permissions {
-            self.configure_external_canister_permissions(&external_canister, updated_permissions)?;
-        }
+        self.configure_external_canister_access(
+            &external_canister,
+            input.permissions.as_ref(),
+            input.request_policies.as_ref(),
+            ConfigureMode::Write,
+        )?;
 
-        if let Some(updated_request_policies) = input.request_policies {
-            self.configure_external_canister_request_policies(
-                &external_canister,
-                updated_request_policies,
+        Ok(external_canister)
+    }
+
+    /// Updates the permissions and request policies of the external canister.
+    ///
+    /// Callers run it with `ConfigureMode::ValidateOnly` before any write, so that an update
+    /// that fails a check is rejected as a whole.
+    fn configure_external_canister_access(
+        &self,
+        external_canister: &ExternalCanister,
+        permissions: Option<&ExternalCanisterPermissionsUpdateInput>,
+        request_policies: Option<&ExternalCanisterRequestPoliciesUpdateInput>,
+        mode: ConfigureMode,
+    ) -> ServiceResult<()> {
+        if let Some(permissions) = permissions {
+            self.configure_external_canister_permissions(
+                external_canister,
+                permissions.clone(),
+                mode,
             )?;
         }
 
-        Ok(external_canister)
+        if let Some(request_policies) = request_policies {
+            self.configure_external_canister_request_policies(
+                external_canister,
+                request_policies.clone(),
+                mode,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    fn remove_request_policy(&self, policy_id: &UUID, mode: ConfigureMode) -> ServiceResult<()> {
+        match mode {
+            ConfigureMode::ValidateOnly => {
+                self.request_policy_service.get_request_policy(policy_id)?;
+            }
+            ConfigureMode::Write => {
+                self.request_policy_service
+                    .remove_request_policy(policy_id)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn edit_request_policy(
+        &self,
+        input: EditRequestPolicyOperationInput,
+        mode: ConfigureMode,
+    ) -> ServiceResult<()> {
+        match mode {
+            ConfigureMode::ValidateOnly => {
+                self.request_policy_service
+                    .prepare_edited_request_policy(input)?;
+            }
+            ConfigureMode::Write => {
+                self.request_policy_service.edit_request_policy(input)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn add_request_policy(
+        &self,
+        input: AddRequestPolicyOperationInput,
+        mode: ConfigureMode,
+    ) -> ServiceResult<()> {
+        match mode {
+            ConfigureMode::ValidateOnly => {
+                self.request_policy_service
+                    .prepare_new_request_policy(input, None)?;
+            }
+            ConfigureMode::Write => {
+                self.request_policy_service.add_request_policy(input)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn edit_permission(
+        &self,
+        input: EditPermissionOperationInput,
+        mode: ConfigureMode,
+    ) -> ServiceResult<()> {
+        match mode {
+            ConfigureMode::ValidateOnly => {
+                self.permission_service.prepare_edited_permission(input)?;
+            }
+            ConfigureMode::Write => {
+                self.permission_service.edit_permission(input)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn remove_permission(&self, resource: &Resource, mode: ConfigureMode) {
+        if mode == ConfigureMode::Write {
+            self.permission_service.remove_permission(resource);
+        }
     }
 
     // Updates the request policies of the external canister.
@@ -593,6 +709,7 @@ impl ExternalCanisterService {
         &self,
         external_canister: &ExternalCanister,
         input: ExternalCanisterRequestPoliciesUpdateInput,
+        mode: ConfigureMode,
     ) -> ServiceResult<()> {
         let current_policies = self
             .request_policy_repository
@@ -611,8 +728,7 @@ impl ExternalCanisterService {
             for removed_policy_id in
                 current_change_policy_ids.difference(&updated_change_policy_ids)
             {
-                self.request_policy_service
-                    .remove_request_policy(removed_policy_id)?;
+                self.remove_request_policy(removed_policy_id, mode)?;
             }
 
             // then add or update the `Change` policies
@@ -629,22 +745,24 @@ impl ExternalCanisterService {
                             })?;
                         }
 
-                        self.request_policy_service.edit_request_policy(
+                        self.edit_request_policy(
                             EditRequestPolicyOperationInput {
                                 policy_id,
                                 rule: Some(updated_change_policy.rule),
                                 specifier: None,
                             },
+                            mode,
                         )?;
                     }
                     None => {
-                        self.request_policy_service.add_request_policy(
+                        self.add_request_policy(
                             AddRequestPolicyOperationInput {
                                 rule: updated_change_policy.rule,
                                 specifier: RequestSpecifier::ChangeExternalCanister(
                                     ExternalCanisterId::Canister(external_canister.canister_id),
                                 ),
                             },
+                            mode,
                         )?;
                     }
                 }
@@ -661,6 +779,7 @@ impl ExternalCanisterService {
                         external_canister,
                         &current_policies.calls,
                         calls,
+                        mode,
                     )?,
                 ExternalCanisterChangeCallRequestPoliciesInput::OverrideSpecifiedByExecutionValidationMethodPairs(calls) => {
                     let mut calls_by_method_pairs: HashMap<CanisterExecutionAndValidationMethodPairInput, HashSet<ExternalCanisterCallRequestPolicyRuleInput>> = HashMap::new();
@@ -689,6 +808,7 @@ impl ExternalCanisterService {
                                 &method_pair.validation_method
                             ),
                             &calls.into_iter().collect::<Vec<_>>(),
+                            mode,
                         )?;
                     }
                 }
@@ -723,13 +843,24 @@ impl ExternalCanisterService {
                                 ),
 
                             &calls.into_iter().collect::<Vec<_>>(),
+                            mode,
                         )?;
                     }
                 }
                 ExternalCanisterChangeCallRequestPoliciesInput::RemoveByPolicyIds(
                     policy_ids_to_remove,
                 ) => {
+                    let mut listed_policy_ids = HashSet::new();
                     for policy_id in policy_ids_to_remove {
+                        if !listed_policy_ids.insert(policy_id) {
+                            return Err(ExternalCanisterError::ValidationError {
+                                info: format!(
+                                    "The policy with id {} is listed more than once.",
+                                    Uuid::from_bytes(*policy_id).hyphenated()
+                                ),
+                            })?;
+                        }
+
                         // IMPORTANT: makes sure the policy exists and is associated with the target external canister
                         if !current_calls_policy_ids.contains(policy_id) {
                             return Err(ExternalCanisterError::ValidationError {
@@ -740,8 +871,7 @@ impl ExternalCanisterService {
                             })?;
                         }
 
-                        self.request_policy_service
-                            .remove_request_policy(policy_id)?;
+                        self.remove_request_policy(policy_id, mode)?;
                     }
                 }
             };
@@ -757,6 +887,7 @@ impl ExternalCanisterService {
         external_canister: &ExternalCanister,
         existing_calls_policy_ids: &[UUID],
         updated_calls: &[ExternalCanisterCallRequestPolicyRuleInput],
+        mode: ConfigureMode,
     ) -> ServiceResult<()> {
         let current_calls_policy_ids: HashSet<_> =
             existing_calls_policy_ids.iter().cloned().collect();
@@ -766,8 +897,7 @@ impl ExternalCanisterService {
             .collect();
 
         for removed_policy_id in current_calls_policy_ids.difference(&updated_calls_policy_ids) {
-            self.request_policy_service
-                .remove_request_policy(removed_policy_id)?;
+            self.remove_request_policy(removed_policy_id, mode)?;
         }
 
         for updated_call_policy in updated_calls {
@@ -783,12 +913,13 @@ impl ExternalCanisterService {
                         })?;
                     }
 
-                    self.request_policy_service.edit_request_policy(
+                    self.edit_request_policy(
                         EditRequestPolicyOperationInput {
                             policy_id: *policy_id,
                             rule: Some(updated_call_policy.rule.clone()),
                             specifier: None,
                         },
+                        mode,
                     )?;
                 }
                 None => {
@@ -807,7 +938,7 @@ impl ExternalCanisterService {
                         }
                     }
 
-                    self.request_policy_service.add_request_policy(
+                    self.add_request_policy(
                         AddRequestPolicyOperationInput {
                             rule: updated_call_policy.rule.clone(),
                             specifier: RequestSpecifier::CallExternalCanister(
@@ -827,6 +958,7 @@ impl ExternalCanisterService {
                                 },
                             ),
                         },
+                        mode,
                     )?;
                 }
             }
@@ -840,31 +972,36 @@ impl ExternalCanisterService {
         &self,
         external_canister: &ExternalCanister,
         input: ExternalCanisterPermissionsUpdateInput,
+        mode: ConfigureMode,
     ) -> ServiceResult<()> {
         // read permission
         if let Some(permission) = input.read {
-            self.permission_service
-                .edit_permission(EditPermissionOperationInput {
+            self.edit_permission(
+                EditPermissionOperationInput {
                     auth_scope: Some(permission.auth_scope),
                     users: Some(permission.users),
                     user_groups: Some(permission.user_groups),
                     resource: Resource::ExternalCanister(ExternalCanisterResourceAction::Read(
                         ExternalCanisterId::Canister(external_canister.canister_id),
                     )),
-                })?;
+                },
+                mode,
+            )?;
         }
 
         // change permission (for updating the external canister settings, gives admin access to the external canister)
         if let Some(permission) = input.change {
-            self.permission_service
-                .edit_permission(EditPermissionOperationInput {
+            self.edit_permission(
+                EditPermissionOperationInput {
                     auth_scope: Some(permission.auth_scope),
                     users: Some(permission.users),
                     user_groups: Some(permission.user_groups),
                     resource: Resource::ExternalCanister(ExternalCanisterResourceAction::Change(
                         ExternalCanisterId::Canister(external_canister.canister_id),
                     )),
-                })?;
+                },
+                mode,
+            )?;
         }
 
         // calls permissions (for calling methods of the external canister)
@@ -876,6 +1013,7 @@ impl ExternalCanisterService {
                         &calls,
                         // always remove all existing call permissions to override them
                         |_| true,
+                        mode,
                     )?;
                 }
                 ExternalCanisterChangeCallPermissionsInput::OverrideSpecifiedByExecutionValidationMethodPairs(calls) => {
@@ -900,16 +1038,19 @@ impl ExternalCanisterService {
 
                         match call.allow {
                             Some(allow) => {
-                                self.permission_service.edit_permission(EditPermissionOperationInput {
-                                    auth_scope: Some(allow.auth_scope),
-                                    users: Some(allow.users),
-                                    user_groups: Some(allow.user_groups),
-                                    resource: call_resource,
-                                })?;
+                                self.edit_permission(
+                                    EditPermissionOperationInput {
+                                        auth_scope: Some(allow.auth_scope),
+                                        users: Some(allow.users),
+                                        user_groups: Some(allow.user_groups),
+                                        resource: call_resource,
+                                    },
+                                    mode,
+                                )?;
                             }
                             None => {
                                 if initial_permissions.contains(&call_resource) {
-                                    self.permission_service.remove_permission(&call_resource);
+                                    self.remove_permission(&call_resource, mode);
                                 }
                             }
                         }
@@ -957,6 +1098,7 @@ impl ExternalCanisterService {
                                     ) if *method_name == execution_method
                                 )
                             },
+                            mode,
                         )?;
                     }
                 }
@@ -966,11 +1108,12 @@ impl ExternalCanisterService {
         Ok(())
     }
 
-    pub fn maybe_mutate_canister_calls_permissions<F>(
+    fn maybe_mutate_canister_calls_permissions<F>(
         &self,
         external_canister: &ExternalCanister,
         updated_calls: &[ExternalCanisterCallPermission],
         is_affected_permission: F,
+        mode: ConfigureMode,
     ) -> ServiceResult<()>
     where
         F: Fn(&Permission) -> bool,
@@ -984,8 +1127,7 @@ impl ExternalCanisterService {
             .iter()
             .filter(|permission| is_affected_permission(permission))
         {
-            self.permission_service
-                .remove_permission(&permission.resource);
+            self.remove_permission(&permission.resource, mode);
         }
 
         // adds the new call permissions
@@ -1003,13 +1145,15 @@ impl ExternalCanisterService {
                 },
             ));
 
-            self.permission_service
-                .edit_permission(EditPermissionOperationInput {
+            self.edit_permission(
+                EditPermissionOperationInput {
                     auth_scope: Some(updated_call_permission.allow.auth_scope),
                     users: Some(updated_call_permission.allow.users),
                     user_groups: Some(updated_call_permission.allow.user_groups),
                     resource: call_resource,
-                })?;
+                },
+                mode,
+            )?;
         }
 
         Ok(())

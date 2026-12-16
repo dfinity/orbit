@@ -65,6 +65,20 @@ impl RequestPolicyService {
         input: AddRequestPolicyOperationInput,
         with_policy_id: Option<UUID>,
     ) -> ServiceResult<RequestPolicy> {
+        let policy = self.prepare_new_request_policy(input, with_policy_id)?;
+
+        self.request_policy_repository
+            .insert(policy.id, policy.clone());
+
+        Ok(policy)
+    }
+
+    /// Returns the validated policy that `add_request_policy_with_id` would store, without storing it.
+    pub fn prepare_new_request_policy(
+        &self,
+        input: AddRequestPolicyOperationInput,
+        with_policy_id: Option<UUID>,
+    ) -> ServiceResult<RequestPolicy> {
         let id = with_policy_id.unwrap_or_else(|| *Uuid::new_v4().as_bytes());
 
         if self.request_policy_repository.get(&id).is_some() {
@@ -80,9 +94,6 @@ impl RequestPolicyService {
         };
 
         policy.validate()?;
-
-        self.request_policy_repository
-            .insert(policy.id, policy.clone());
 
         Ok(policy)
     }
@@ -141,6 +152,19 @@ impl RequestPolicyService {
         &self,
         input: EditRequestPolicyOperationInput,
     ) -> ServiceResult<RequestPolicy> {
+        let policy = self.prepare_edited_request_policy(input)?;
+
+        self.request_policy_repository
+            .insert(policy.id, policy.to_owned());
+
+        Ok(policy)
+    }
+
+    /// Returns the validated policy that `edit_request_policy` would store, without storing it.
+    pub fn prepare_edited_request_policy(
+        &self,
+        input: EditRequestPolicyOperationInput,
+    ) -> ServiceResult<RequestPolicy> {
         let mut policy = self.get_request_policy(&input.policy_id)?;
 
         if let Some(specifier) = input.specifier {
@@ -152,9 +176,6 @@ impl RequestPolicyService {
         }
 
         policy.validate()?;
-
-        self.request_policy_repository
-            .insert(policy.id, policy.to_owned());
 
         Ok(policy)
     }
