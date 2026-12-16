@@ -1,7 +1,7 @@
 use super::request_policy_rule::RequestEvaluationResult;
 use super::{
     DisplayUser, EvaluationStatus, RequestApproval, RequestApprovalStatus, RequestOperation,
-    RequestStatus, UserId, UserKey,
+    RequestStatus, User, UserId, UserKey,
 };
 use crate::core::evaluation::{
     Evaluate, REQUEST_APPROVE_RIGHTS_REQUEST_POLICY_RULE_EVALUATOR, REQUEST_POLICY_RULE_EVALUATOR,
@@ -355,9 +355,14 @@ impl Request {
     }
 
     /// Checks if the user can approve the request.
-    pub fn can_approve(&self, user_id: &UUID) -> bool {
+    pub fn can_approve(&self, user: &User) -> bool {
         // Only requests that are in the created state can be approved.
         if self.status != RequestStatus::Created {
+            return false;
+        }
+
+        // Only active users can approve.
+        if !user.is_active() {
             return false;
         }
 
@@ -365,14 +370,14 @@ impl Request {
         if self
             .approvals
             .iter()
-            .any(|approval| approval.approver_id == *user_id)
+            .any(|approval| approval.approver_id == user.id)
         {
             return false;
         }
 
         let approval_rights_evaluator = RequestApprovalRightsEvaluator {
             request: &self.index_fields(),
-            approver_id: *user_id,
+            approver_id: user.id,
             approval_rights_evaluator: REQUEST_APPROVE_RIGHTS_REQUEST_POLICY_RULE_EVALUATOR.clone(),
         };
 
