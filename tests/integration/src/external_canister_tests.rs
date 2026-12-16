@@ -2,9 +2,9 @@ use crate::setup::{create_canister, setup_new_env, WALLET_ADMIN_USER};
 use crate::utils::{
     add_user, bump_time_to_avoid_ratelimit, canister_status, deploy_test_canister, execute_request,
     expect_await_call_result, get_core_canister_health_status, get_request, get_system_info, hash,
-    submit_request, submit_request_approval, submit_request_raw, submit_request_with_expected_trap,
-    update_raw, upload_canister_chunks_to_asset_canister, user_test_id, wait_for_request,
-    ADMIN_GROUP_ID, COUNTER_WAT,
+    submit_delayed_request_raw, submit_request, submit_request_approval, submit_request_raw,
+    submit_request_with_expected_trap, update_raw, upload_canister_chunks_to_asset_canister,
+    user_test_id, wait_for_request, ADMIN_GROUP_ID, COUNTER_WAT,
 };
 use crate::TestEnv;
 use candid::{Encode, Principal};
@@ -1715,6 +1715,184 @@ fn prune_external_canister_state_test() {
     // check that the external canister is empty now
     let status = canister_status(&env, Some(canister_ids.station), external_canister_id);
     assert_eq!(status.module_hash, None);
+}
+
+#[test]
+fn restore_requires_snapshot_of_target_canister() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let target_canister_id = deploy_test_canister(&env, canister_ids.station);
+    let other_canister_id = deploy_test_canister(&env, canister_ids.station);
+
+    let take_snapshot = |canister_id: Principal| -> String {
+        let snapshot_canister_operation = RequestOperationInput::SnapshotExternalCanister(
+            SnapshotExternalCanisterOperationInput {
+                canister_id,
+                replace_snapshot: None,
+                force: false,
+            },
+        );
+        let request = execute_request(
+            &env,
+            WALLET_ADMIN_USER,
+            canister_ids.station,
+            snapshot_canister_operation,
+        )
+        .unwrap();
+        match request.operation {
+            RequestOperationDTO::SnapshotExternalCanister(op) => op.snapshot_id.unwrap(),
+            _ => panic!("Unexpected request operation: {:?}", request.operation),
+        }
+    };
+
+    // the target has a snapshot of its own, so its snapshot list is not empty
+    let target_snapshot_id = take_snapshot(target_canister_id);
+    let other_snapshot_id = take_snapshot(other_canister_id);
+
+    let target_module_hash =
+        canister_status(&env, Some(canister_ids.station), target_canister_id).module_hash;
+
+    let expected_info =
+        format!("snapshot {other_snapshot_id} is not a snapshot of canister {target_canister_id}");
+
+    let restore_canister_operation =
+        RequestOperationInput::RestoreExternalCanister(RestoreExternalCanisterOperationInput {
+            canister_id: target_canister_id,
+            snapshot_id: other_snapshot_id.clone(),
+        });
+    let request_error = submit_request_raw(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        restore_canister_operation,
+    )
+    .unwrap()
+    .0
+    .unwrap_err();
+    assert_eq!(
+        request_error.message,
+        Some("The request has failed validation.".to_string())
+    );
+    assert_eq!(
+        *request_error.details.unwrap().get("info").unwrap(),
+        expected_info
+    );
+
+    let status = canister_status(&env, Some(canister_ids.station), target_canister_id);
+    assert_eq!(status.module_hash, target_module_hash);
+    let other_snapshots: Vec<_> = env
+        .list_canister_snapshots(other_canister_id, Some(canister_ids.station))
+        .unwrap()
+        .into_iter()
+        .map(|snapshot| hex::encode(snapshot.id))
+        .collect();
+    assert_eq!(other_snapshots, vec![other_snapshot_id]);
+    let target_snapshots: Vec<_> = env
+        .list_canister_snapshots(target_canister_id, Some(canister_ids.station))
+        .unwrap()
+        .into_iter()
+        .map(|snapshot| hex::encode(snapshot.id))
+        .collect();
+    assert_eq!(target_snapshots, vec![target_snapshot_id]);
+}
+
+#[test]
+fn restore_checks_snapshot_of_target_canister_at_execution() {
+    let TestEnv {
+        env, canister_ids, ..
+    } = setup_new_env();
+
+    let target_canister_id = deploy_test_canister(&env, canister_ids.station);
+
+    let take_snapshot = || -> String {
+        let snapshot_canister_operation = RequestOperationInput::SnapshotExternalCanister(
+            SnapshotExternalCanisterOperationInput {
+                canister_id: target_canister_id,
+                replace_snapshot: None,
+                force: false,
+            },
+        );
+        let request = execute_request(
+            &env,
+            WALLET_ADMIN_USER,
+            canister_ids.station,
+            snapshot_canister_operation,
+        )
+        .unwrap();
+        match request.operation {
+            RequestOperationDTO::SnapshotExternalCanister(op) => op.snapshot_id.unwrap(),
+            _ => panic!("Unexpected request operation: {:?}", request.operation),
+        }
+    };
+
+    // the target keeps another snapshot, so its snapshot list is not empty at execution
+    let kept_snapshot_id = take_snapshot();
+    let snapshot_id = take_snapshot();
+
+    // the restore is created while the snapshot exists and runs after it is pruned
+    let restore_canister_operation =
+        RequestOperationInput::RestoreExternalCanister(RestoreExternalCanisterOperationInput {
+            canister_id: target_canister_id,
+            snapshot_id: snapshot_id.clone(),
+        });
+    let restore_request = submit_delayed_request_raw(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        restore_canister_operation,
+        Duration::from_secs(3600),
+    )
+    .unwrap()
+    .0
+    .unwrap()
+    .request;
+
+    let prune_canister_operation =
+        RequestOperationInput::PruneExternalCanister(PruneExternalCanisterOperationInput {
+            canister_id: target_canister_id,
+            prune: PruneExternalCanisterResourceDTO::Snapshot(snapshot_id.clone()),
+        });
+    execute_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        prune_canister_operation,
+    )
+    .unwrap();
+
+    env.advance_time(Duration::from_secs(3600));
+    let status = wait_for_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        restore_request,
+    )
+    .unwrap_err()
+    .unwrap();
+    match status {
+        RequestStatusDTO::Failed { reason } => {
+            let reason = reason.unwrap();
+            assert!(
+                reason.contains(&format!(
+                    "snapshot {snapshot_id} is not a snapshot of canister {target_canister_id}"
+                )),
+                "Unexpected error reason: {reason}"
+            );
+        }
+        _ => panic!("Unexpected request status: {status:?}"),
+    };
+
+    let status = canister_status(&env, Some(canister_ids.station), target_canister_id);
+    assert!(matches!(status.status, CanisterStatusType::Running));
+    let target_snapshots: Vec<_> = env
+        .list_canister_snapshots(target_canister_id, Some(canister_ids.station))
+        .unwrap()
+        .into_iter()
+        .map(|snapshot| hex::encode(snapshot.id))
+        .collect();
+    assert_eq!(target_snapshots, vec![kept_snapshot_id]);
 }
 
 #[test]
