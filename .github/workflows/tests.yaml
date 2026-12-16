@@ -385,7 +385,10 @@ jobs:
           key: v1-${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}
       - name: 'Install Playwright browsers'
         run: |
-          pnpm exec playwright install --with-deps chromium firefox
+          pnpm exec playwright install chromium firefox
+          if ! node -e "const { chromium, firefox } = require('@playwright/test'); (async () => { for (const b of [chromium, firefox]) await (await b.launch()).close(); })().catch((e) => { console.error(e.message); process.exit(1); });"; then
+            pnpm exec playwright install-deps chromium firefox
+          fi
       - name: 'Deploy'
         run: ./orbit --init
       - name: Run e2e tests

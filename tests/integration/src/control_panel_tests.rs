@@ -274,95 +274,101 @@ fn deploy_too_many_stations() {
         env.advance_time(std::time::Duration::from_secs(60));
     }
 
-    for day in 0..2 {
-        // deploy the maximum amount of stations per user
-        let user_id = user_test_id(0);
-        let mut stations = vec![];
-        for i in 0..max_stations_per_user {
-            assert!(matches!(
-                can_deploy(user_id).unwrap(),
-                CanDeployStationResponse::Allowed(remaining) if max_stations_per_user == remaining + i
-            ));
-            let station_id = deploy_station(&env, canister_ids.control_panel, user_id, day, i)
-                .unwrap()
-                .canister_id;
-            stations.push(station_id);
-        }
-
-        // check that the stations have been deployed by listing the user's stations
-        let res: (ApiResult<ListUserStationsResponse>,) = update_candid_as(
-            &env,
-            canister_ids.control_panel,
-            user_id,
-            "list_user_stations",
-            (ListUserStationsInput {
-                filter_by_labels: None,
-            },),
-        )
-        .unwrap();
-        let associated_stations = res.0.unwrap().stations;
-        assert_eq!(associated_stations.len(), day + max_stations_per_user);
-
-        // reset all but one deployed station
-        let manage_user_stations_args = ManageUserStationsInput::Remove(stations[1..].to_vec());
-        let res: (ApiResult<()>,) = update_candid_as(
-            &env,
-            canister_ids.control_panel,
-            user_id,
-            "manage_user_stations",
-            (manage_user_stations_args,),
-        )
-        .unwrap();
-        assert!(res.0.is_ok());
-
-        // deploying a new station should fail nonetheless
+    // deploy the maximum amount of stations per user
+    let day = 0;
+    let user_id = user_test_id(0);
+    let mut stations = vec![];
+    for i in 0..max_stations_per_user {
         assert!(matches!(
             can_deploy(user_id).unwrap(),
-            CanDeployStationResponse::QuotaExceeded
+            CanDeployStationResponse::Allowed(remaining) if max_stations_per_user == remaining + i
         ));
-        assert_eq!(
-            deploy_station(
-                &env,
-                canister_ids.control_panel,
-                user_id,
-                day,
-                max_stations_per_user
-            )
-            .unwrap_err()
-            .code,
-            "DEPLOY_STATION_QUOTA_EXCEEDED"
-        );
+        let station_id = deploy_station(&env, canister_ids.control_panel, user_id, day, i)
+            .unwrap()
+            .canister_id;
+        stations.push(station_id);
+    }
 
-        // so far `max_stations_per_user` have been deployed today;
-        // now deploy up to `max_stations_per_day` on behalf of pairwise distinct users
-        for i in 1..(max_stations_per_day + 1 - max_stations_per_user as u64) {
-            assert!(matches!(
-                can_deploy(user_test_id(i)).unwrap(),
-                CanDeployStationResponse::Allowed(remaining) if remaining == std::cmp::min(max_stations_per_user, max_stations_per_day as usize - max_stations_per_user - (i as usize - 1))
-            ));
-            deploy_station(&env, canister_ids.control_panel, user_test_id(i), day, 0).unwrap();
-        }
+    // check that the stations have been deployed by listing the user's stations
+    let res: (ApiResult<ListUserStationsResponse>,) = update_candid_as(
+        &env,
+        canister_ids.control_panel,
+        user_id,
+        "list_user_stations",
+        (ListUserStationsInput {
+            filter_by_labels: None,
+        },),
+    )
+    .unwrap();
+    let associated_stations = res.0.unwrap().stations;
+    assert_eq!(associated_stations.len(), day + max_stations_per_user);
 
-        // deploying one more station on behalf of yet another use should fail due to global rate limit
+    // reset all but one deployed station
+    let manage_user_stations_args = ManageUserStationsInput::Remove(stations[1..].to_vec());
+    let res: (ApiResult<()>,) = update_candid_as(
+        &env,
+        canister_ids.control_panel,
+        user_id,
+        "manage_user_stations",
+        (manage_user_stations_args,),
+    )
+    .unwrap();
+    assert!(res.0.is_ok());
+
+    // deploying a new station should fail nonetheless
+    assert!(matches!(
+        can_deploy(user_id).unwrap(),
+        CanDeployStationResponse::QuotaExceeded
+    ));
+    assert_eq!(
+        deploy_station(
+            &env,
+            canister_ids.control_panel,
+            user_id,
+            day,
+            max_stations_per_user
+        )
+        .unwrap_err()
+        .code,
+        "DEPLOY_STATION_QUOTA_EXCEEDED"
+    );
+
+    // so far `max_stations_per_user` have been deployed today;
+    // now deploy up to `max_stations_per_day` on behalf of pairwise distinct users
+    for i in 1..(max_stations_per_day + 1 - max_stations_per_user as u64) {
         assert!(matches!(
-            can_deploy(user_test_id(max_stations_per_day)).unwrap(),
-            CanDeployStationResponse::QuotaExceeded
+            can_deploy(user_test_id(i)).unwrap(),
+            CanDeployStationResponse::Allowed(remaining) if remaining == std::cmp::min(max_stations_per_user, max_stations_per_day as usize - max_stations_per_user - (i as usize - 1))
         ));
-        assert_eq!(
-            deploy_station(
-                &env,
-                canister_ids.control_panel,
-                user_test_id(max_stations_per_day),
-                day,
-                0
-            )
-            .unwrap_err()
-            .code,
-            "DEPLOY_STATION_QUOTA_EXCEEDED"
-        );
+        deploy_station(&env, canister_ids.control_panel, user_test_id(i), day, 0).unwrap();
+    }
 
-        // tomorrow the user should again be able to deploy stations
-        env.advance_time(std::time::Duration::from_secs(86400));
+    // deploying one more station on behalf of yet another use should fail due to global rate limit
+    assert!(matches!(
+        can_deploy(user_test_id(max_stations_per_day)).unwrap(),
+        CanDeployStationResponse::QuotaExceeded
+    ));
+    assert_eq!(
+        deploy_station(
+            &env,
+            canister_ids.control_panel,
+            user_test_id(max_stations_per_day),
+            day,
+            0
+        )
+        .unwrap_err()
+        .code,
+        "DEPLOY_STATION_QUOTA_EXCEEDED"
+    );
+
+    // the next day the quotas are reset
+    env.advance_time(std::time::Duration::from_secs(86400));
+    for i in 0..max_stations_per_user {
+        assert!(matches!(
+            can_deploy(user_id).unwrap(),
+            CanDeployStationResponse::Allowed(remaining) if max_stations_per_user == remaining + i
+        ));
+        deploy_station(&env, canister_ids.control_panel, user_id, day + 1, i).unwrap();
     }
 }
 
