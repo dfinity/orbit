@@ -40,9 +40,17 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: 'Restore built benchmark canister'
+        id: wasm
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: wasms/station.wasm.gz
+          key: v1-${{ runner.os }}-wasm-bench-station-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'scripts/generate-wasm.sh', 'core/**', 'libs/**') }}
       - name: Run sccache-cache
+        if: steps.wasm.outputs.cache-hit != 'true'
         uses: mozilla-actions/sccache-action@65101d47ea8028ed0c98a1cdea8dd9182e9b5133 # v0.0.8
       - name: 'Restore Rust build cache'
+        if: steps.wasm.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -64,9 +72,12 @@ jobs:
           path: core/station/impl/.canbench
           key: v1-${{ runner.os }}-canbench-runtime-0.2.0
       - name: 'Build benchmark canister'
+        if: steps.wasm.outputs.cache-hit != 'true'
         run: FEATURES=canbench ./scripts/generate-wasm.sh station
       - name: 'Install canbench and its runtime'
         working-directory: core/station/impl
+        env:
+          RUSTC_WRAPPER: ''
         run: |
           command -v canbench >/dev/null 2>&1 || cargo install canbench --version 0.2.0 --locked
           sed -i '/^build_cmd:/d' canbench.yml
