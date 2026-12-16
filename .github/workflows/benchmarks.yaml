@@ -30,9 +30,11 @@ permissions:
   contents: read
 
 jobs:
-  bench-station:
-    name: 'bench-station:required'
+  build-bench-station:
+    name: Build station benchmarks
     runs-on: ubuntu-latest
+    outputs:
+      benchmarks: ${{ steps.list.outputs.benchmarks }}
     steps:
       - name: 'Checkout'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -56,5 +58,71 @@ jobs:
         with:
           path: ~/.cargo/bin/canbench
           key: v1-${{ runner.os }}-canbench-0.2.0
-      - name: 'Run Station Benchmarks'
-        run: ./scripts/benchmark-canister.sh ./core/station/impl
+      - name: 'Restore canbench runtime'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: core/station/impl/.canbench
+          key: v1-${{ runner.os }}-canbench-runtime-0.2.0
+      - name: 'Build benchmark canister'
+        run: FEATURES=canbench ./scripts/generate-wasm.sh station
+      - name: 'Install canbench and its runtime'
+        working-directory: core/station/impl
+        run: |
+          command -v canbench >/dev/null 2>&1 || cargo install canbench --version 0.2.0 --locked
+          sed -i '/^build_cmd:/d' canbench.yml
+          canbench __no_benchmark_has_this_name__ --less-verbose
+      - name: 'List benchmarks'
+        id: list
+        run: |
+          benchmarks=$(gunzip -c wasms/station.wasm.gz | grep -ao '__canbench__[A-Za-z0-9_]*' | sed 's/^__canbench__//' | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))')
+          echo "benchmarks=$benchmarks" >> "$GITHUB_OUTPUT"
+          test "$(jq length <<<"$benchmarks")" -gt 0
+      - name: 'Upload benchmark canister'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bench-station-wasm
+          path: wasms/station.wasm.gz
+          retention-days: 1
+          if-no-files-found: error
+  bench-station-run:
+    name: 'bench-station (${{ matrix.benchmark }})'
+    needs: [build-bench-station]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        benchmark: ${{ fromJSON(needs.build-bench-station.outputs.benchmarks) }}
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 'Download benchmark canister'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bench-station-wasm
+          path: wasms
+      - name: 'Restore canbench'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/canbench
+          key: v1-${{ runner.os }}-canbench-0.2.0
+          fail-on-cache-miss: true
+      - name: 'Restore canbench runtime'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: core/station/impl/.canbench
+          key: v1-${{ runner.os }}-canbench-runtime-0.2.0
+          fail-on-cache-miss: true
+      - name: 'Run benchmark'
+        run: |
+          sed -i '/^build_cmd:/d' core/station/impl/canbench.yml
+          ./scripts/benchmark-canister.sh ./core/station/impl '${{ matrix.benchmark }}'
+  bench-station:
+    name: 'bench-station:required'
+    needs: [bench-station-run]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Check benchmarks'
+        run: test "${{ needs.bench-station-run.result }}" = success

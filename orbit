@@ -372,7 +372,9 @@ while [[ $# -gt 0 ]]; do
     exec_function setup_system_canisters_post
     exec_function setup_control_panel
     exec_function setup_app_wallet
-    exec_function setup_docs_portal
+    if [[ "${SKIP_DOCS_PORTAL:-false}" != "true" ]]; then
+      exec_function setup_docs_portal
+    fi
     echo
     ;;
   --init-control-panel)

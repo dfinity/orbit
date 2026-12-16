@@ -3,6 +3,8 @@ set -eEuo pipefail
 
 # Path to run `canbench` from.
 CANISTER_PATH=$1
+# Optional: only run the benchmarks whose name contains this pattern.
+CANBENCH_PATTERN=${2:-}
 CANBENCH_RESULTS_FILE="results.yml"
 CANBENCH_TMP_OUTPUT=".canbench_output"
 
@@ -39,7 +41,7 @@ if [ ! -f "$CANBENCH_RESULTS_FILE" ]; then
 fi
 
 # Detect if canbench results file is up to date
-canbench --less-verbose >"$CANBENCH_TMP_OUTPUT"
+canbench ${CANBENCH_PATTERN:+"$CANBENCH_PATTERN"} --less-verbose >"$CANBENCH_TMP_OUTPUT"
 if grep -q "(regress\|(improved by \|(new)" "$CANBENCH_TMP_OUTPUT"; then
   # Check if running in GitHub Actions and print the CANBENCH_TMP_OUTPUT file if so
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
