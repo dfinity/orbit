@@ -1,3 +1,15 @@
+## 0.7.2 (2026-12-16)
+
+
+### 🩹 Fixes
+
+- **station:** index EditPermission policies under the permission resource ([#649](https://github.com/dfinity/orbit/pull/649))
+
+
+### ❤️  Thank You
+
+- Mario Ruci @MRmarioruci
+
 ## 0.7.1 (2026-09-21)
 
 
