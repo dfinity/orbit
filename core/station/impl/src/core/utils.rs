@@ -97,19 +97,7 @@ pub(crate) fn retain_accessible_resources<T, F>(
     T: Clone,
     F: Fn(&T) -> Resource,
 {
-    let mut i = 0;
-    while i < items.len() {
-        let item = &items[i];
-        let resource = to_resource(item);
-        let is_allowed = Authorization::is_allowed(ctx, &resource);
-
-        match is_allowed {
-            true => i += 1,
-            false => {
-                items.remove(i);
-            }
-        }
-    }
+    items.retain(|item| Authorization::is_allowed(ctx, &to_resource(item)));
 }
 
 pub(crate) fn format_unique_string(text: &str) -> String {
