@@ -75,7 +75,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-      CARGO_PROFILE_RELEASE_LTO: 'off'
     strategy:
       matrix:
         include:
@@ -102,9 +101,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: v1-${{ runner.os }}-cargo-wasm-nolto-${{ matrix.canister }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: v1-${{ runner.os }}-cargo-wasm-${{ matrix.canister }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            v1-${{ runner.os }}-cargo-wasm-nolto-${{ matrix.canister }}-
+            v1-${{ runner.os }}-cargo-wasm-${{ matrix.canister }}-
       - name: 'Build Package'
         run: ./scripts/generate-wasm.sh ${{ matrix.crate }}
       - name: 'Prepare artifacts'
