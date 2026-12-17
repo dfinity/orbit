@@ -116,6 +116,19 @@ Approval policies can be based on the following rule types:
 4. Configure any additional parameters, such as quorum size or percentage.
 5. Save the policy to activate it.
 
+## **System-Level Actions Share One Permission**
+
+The policy editor lists **System upgrade** and **Configure disaster recovery** as separate actions, and **System restore** is not listed at all. All three are governed by one underlying resource: the same permission decides who can request any of them, and the same approval policies decide whether such a request is approved. A policy added for either listed action applies to all three. Because a request is approved as soon as any matching policy approves it, the **least restrictive** policy on that resource decides all three.
+
+This matters when delegating:
+
+- Granting a group approval authority over **Configure disaster recovery** also gives them approval authority over **System upgrade**, which installs station code.
+- Configuring disaster recovery sets _which group is the recovery committee, and its quorum_. A group that can approve that change can appoint itself as the committee and then recover the station using code of its choosing. It is therefore equivalent in power to a station upgrade in its own right, independently of the shared resource.
+- Adding a stricter policy has no effect on any of the three, including the action it was added for: the least restrictive matching policy still applies. To restrict them, tighten or remove the least restrictive policy.
+- **System restore** has no entry of its own; it is always governed by the policies on the shared resource.
+
+Treat all three as a single, highest-privilege capability, and delegate them only to the group you would trust to replace the station's code outright.
+
 ## **Best Practices for Approval Policies**
 
 - **Use Predefined policies for Consistency:** Define approval rules for common approval scenarios to reduce errors.
