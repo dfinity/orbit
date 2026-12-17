@@ -116,6 +116,12 @@ pub enum StationRecoveryRequestOperation {
 pub struct StationRecoveryRequestInstallCodeOperationFootprint {
     pub install_mode: InstallMode,
     pub wasm_sha256: Vec<u8>,
+    /// The hash of the inline module bytes. For a chunked install these are the first chunk, and
+    /// `wasm_sha256` is the declared hash of the assembled module, so both are needed to identify
+    /// the module that gets installed.
+    pub wasm_module_sha256: Vec<u8>,
+    /// Where the remaining chunks of a chunked install are read from.
+    pub wasm_module_extra_chunks: Option<WasmModuleExtraChunks>,
     pub arg_sha256: Vec<u8>,
 }
 
