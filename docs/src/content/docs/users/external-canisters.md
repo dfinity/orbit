@@ -73,3 +73,5 @@ Always test new versions in a staging environment before upgrading production ca
 ## **Known Limitations**
 
 Orbit Wallet currently does not support asset canister management flows. Teams managing assets must rely on the dfx-orbit CLI, which provides the necessary functionality for secure and policy-driven asset updates.
+
+The token methods `icrc1_transfer`, `icrc2_approve` and `icrc2_transfer_from` cannot be called through an external canister call request. Token transfers are made from an account instead.

@@ -1,6 +1,8 @@
+use crate::interfaces::{deploy_icrc1_token, ArchiveOptions, Icrc1LedgerInitArgs};
 use crate::setup::{create_canister, setup_new_env, WALLET_ADMIN_USER};
 use crate::utils::{
-    add_user, bump_time_to_avoid_ratelimit, canister_status, deploy_test_canister, execute_request,
+    add_external_canister_call_any_method_permission_and_approval, add_user,
+    bump_time_to_avoid_ratelimit, canister_status, deploy_test_canister, execute_request,
     expect_await_call_result, get_core_canister_health_status, get_request, get_system_info, hash,
     submit_request, submit_request_approval, submit_request_raw, submit_request_with_expected_trap,
     update_raw, upload_canister_chunks_to_asset_canister, user_test_id, wait_for_request,
@@ -1168,6 +1170,140 @@ fn create_call_external_canister_request_refuses_requester_deactivated_during_va
         env.await_call(message_id).unwrap(),
     );
     assert_eq!(result.unwrap_err().code, "UNAUTHORIZED");
+}
+
+#[test]
+fn call_external_canister_refuses_token_transfer_and_approval_methods() {
+    let TestEnv {
+        mut env,
+        canister_ids,
+        ..
+    } = setup_new_env();
+
+    let ledger_controller = Principal::from_slice(&[99; 29]);
+    let ledger_id = deploy_icrc1_token(
+        &mut env,
+        ledger_controller,
+        Icrc1LedgerInitArgs {
+            minting_account: icrc_ledger_types::icrc1::account::Account {
+                owner: ledger_controller,
+                subaccount: None,
+            },
+            fee_collector_account: None,
+            initial_balances: vec![],
+            transfer_fee: 50u64.into(),
+            decimals: Some(8),
+            token_name: "Test Token".to_string(),
+            token_symbol: "TEST".to_string(),
+            metadata: vec![],
+            archive_options: ArchiveOptions {
+                trigger_threshold: 1000,
+                num_blocks_to_archive: 1000,
+                node_max_memory_size_bytes: None,
+                max_message_size_bytes: None,
+                controller_id: ledger_controller,
+                more_controller_ids: None,
+                cycles_for_archive_creation: None,
+                max_transactions_per_response: None,
+            },
+            max_memo_length: None,
+            feature_flags: None,
+            maximum_number_of_accounts: None,
+            accounts_overflow_trim_quantity: None,
+        },
+    );
+
+    let ledger_method = |method_name: &str| CanisterMethodDTO {
+        canister_id: ledger_id,
+        method_name: method_name.to_string(),
+    };
+
+    add_external_canister_call_any_method_permission_and_approval(
+        &env,
+        canister_ids.station,
+        WALLET_ADMIN_USER,
+        QuorumDTO {
+            approvers: UserSpecifierDTO::Any,
+            min_approved: 1,
+        },
+    );
+
+    for method_name in ["icrc1_transfer", "icrc2_approve", "icrc2_transfer_from"] {
+        bump_time_to_avoid_ratelimit(&env);
+        execute_request(
+            &env,
+            WALLET_ADMIN_USER,
+            canister_ids.station,
+            RequestOperationInput::EditPermission(EditPermissionOperationInput {
+                resource: station_api::ResourceDTO::ExternalCanister(
+                    station_api::ExternalCanisterResourceActionDTO::Call(
+                        CallExternalCanisterResourceTargetDTO {
+                            validation_method: ValidationMethodResourceTargetDTO::ValidationMethod(
+                                ledger_method(method_name),
+                            ),
+                            execution_method: ExecutionMethodResourceTargetDTO::Any,
+                        },
+                    ),
+                ),
+                auth_scope: Some(AuthScopeDTO::Authenticated),
+                user_groups: None,
+                users: None,
+            }),
+        )
+        .unwrap();
+
+        for (validation_method, execution_method) in [
+            (None, ledger_method(method_name)),
+            (
+                Some(ledger_method(method_name)),
+                ledger_method("icrc1_name"),
+            ),
+        ] {
+            let error = submit_request_raw(
+                &env,
+                WALLET_ADMIN_USER,
+                canister_ids.station,
+                RequestOperationInput::CallExternalCanister(CallExternalCanisterOperationInput {
+                    validation_method,
+                    execution_method,
+                    arg: None,
+                    execution_method_cycles: None,
+                }),
+            )
+            .unwrap()
+            .0
+            .unwrap_err();
+            let info = error.details.unwrap().remove("info").unwrap();
+            assert!(
+                info.contains(&format!(
+                    "The method `{method_name}` cannot be called on an external canister."
+                )),
+                "{info}"
+            );
+        }
+    }
+
+    bump_time_to_avoid_ratelimit(&env);
+
+    let request = execute_request(
+        &env,
+        WALLET_ADMIN_USER,
+        canister_ids.station,
+        RequestOperationInput::CallExternalCanister(CallExternalCanisterOperationInput {
+            validation_method: None,
+            execution_method: ledger_method("icrc1_name"),
+            arg: None,
+            execution_method_cycles: None,
+        }),
+    )
+    .unwrap();
+    let RequestOperationDTO::CallExternalCanister(operation) = request.operation else {
+        panic!("Unexpected request operation type: {:?}", request.operation);
+    };
+    assert_eq!(
+        operation.execution_method_reply,
+        Some(Encode!(&"Test Token").unwrap())
+    );
 }
 
 #[test]

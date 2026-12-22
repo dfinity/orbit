@@ -227,6 +227,24 @@ impl EnsureExternalCanister {
 
         Ok(())
     }
+
+    /// Token transfers go through the account transfer flow, never through a plain canister call.
+    pub fn ensure_callable_method(
+        method_name: &str,
+    ) -> Result<(), ExternalCanisterValidationError> {
+        if matches!(
+            method_name,
+            "icrc1_transfer" | "icrc2_approve" | "icrc2_transfer_from"
+        ) {
+            return Err(ExternalCanisterValidationError::ValidationError {
+                info: format!(
+                    "The method `{method_name}` cannot be called on an external canister."
+                ),
+            });
+        }
+
+        Ok(())
+    }
 }
 
 pub struct EnsureNotification {}

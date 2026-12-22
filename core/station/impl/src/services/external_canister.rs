@@ -459,6 +459,7 @@ impl ExternalCanisterService {
         cycles: Option<u64>,
     ) -> ServiceResult<Vec<u8>, ExternalCanisterError> {
         EnsureExternalCanister::ensure_external_canister(canister_id)?;
+        EnsureExternalCanister::ensure_callable_method(&method_name)?;
 
         call_raw(
             canister_id,
