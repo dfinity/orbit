@@ -856,6 +856,11 @@ impl ModelValidator<ValidationError> for CallExternalCanisterOperationInput {
             ));
         }
 
+        if let Some(validation_method) = &self.validation_method {
+            EnsureExternalCanister::ensure_callable_method(&validation_method.method_name)?;
+        }
+        EnsureExternalCanister::ensure_callable_method(&self.execution_method.method_name)?;
+
         // Validate both methods
         let validation_method_target: ValidationMethodResourceTarget =
             self.validation_method.clone().into();
