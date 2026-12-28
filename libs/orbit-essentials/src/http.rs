@@ -1,4 +1,4 @@
-use crate::api::{HeaderField, HttpResponse};
+use crate::api::{HeaderField, HttpRequest, HttpResponse};
 use crate::cdk::api::data_certificate;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -6,6 +6,14 @@ use ic_certification::{labeled, leaf, HashTree};
 use ic_http_certification::DefaultCelBuilder;
 use ic_representation_independent_hash::hash;
 use serde::Serialize;
+
+/// Rejects large requests early. Pass it as the `decode_with` of the `query` macro, which has no
+/// `decoding_quota` since ic-cdk 0.18.
+pub fn decode_http_request(arg: Vec<u8>) -> HttpRequest {
+    let mut config = candid::DecoderConfig::new();
+    config.set_decoding_quota(10_000);
+    candid::utils::decode_one_with_config(&arg, &config).unwrap()
+}
 
 // Certify that frontend asset certification is skipped for this canister.
 

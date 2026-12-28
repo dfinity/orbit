@@ -508,7 +508,7 @@ impl SystemService {
                         // synchronously via a system API.
                         let station_cycles = canister_balance128();
                         if station_cycles < upgrader_initial_cycles {
-                            ic_cdk::trap(&format!("Station cycles balance {station_cycles} is insufficient for transferring {upgrader_initial_cycles} cycles when deploying the upgrader."));
+                            ic_cdk::trap(format!("Station cycles balance {station_cycles} is insufficient for transferring {upgrader_initial_cycles} cycles when deploying the upgrader."));
                         }
                     }
                 };

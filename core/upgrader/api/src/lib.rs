@@ -1,3 +1,5 @@
+#![expect(deprecated, reason = "ic-cdk 0.18 deprecates APIs used here")]
+
 use candid::{CandidType, Deserialize, Principal};
 use orbit_essentials::cdk::api::management_canister::main as mgmt;
 use orbit_essentials::types::WasmModuleExtraChunks;

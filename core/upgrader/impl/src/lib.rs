@@ -1,3 +1,5 @@
+#![expect(deprecated, reason = "ic-cdk 0.18 deprecates APIs used here")]
+
 use crate::model::DisasterRecovery;
 use crate::upgrade::{
     CheckController, Upgrade, Upgrader, WithAuthorization, WithBackground, WithLogs, WithSnapshot,

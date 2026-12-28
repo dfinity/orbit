@@ -2,6 +2,8 @@
 //!
 //! This canister provides a comphehensive set of APIs for managing digital assets.
 
+#![expect(deprecated, reason = "ic-cdk 0.18 deprecates APIs used here")]
+
 pub const SERVICE_NAME: &str = "station";
 pub const SYSTEM_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const STABLE_MEMORY_VERSION: u32 = 3;

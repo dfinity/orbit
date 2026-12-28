@@ -64,12 +64,12 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cargo/bin/canbench
-          key: v1-${{ runner.os }}-canbench-0.2.0
+          key: v1-${{ runner.os }}-canbench-0.2.1
       - name: 'Restore canbench runtime'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: core/station/impl/.canbench
-          key: v1-${{ runner.os }}-canbench-runtime-0.2.0
+          key: v1-${{ runner.os }}-canbench-runtime-0.2.1
       - name: 'Build benchmark canister'
         if: steps.wasm.outputs.cache-hit != 'true'
         run: FEATURES=canbench ./scripts/generate-wasm.sh station
@@ -78,7 +78,7 @@ jobs:
         env:
           RUSTC_WRAPPER: ''
         run: |
-          command -v canbench >/dev/null 2>&1 || cargo install canbench --version 0.2.0 --locked
+          command -v canbench >/dev/null 2>&1 || cargo install canbench --version 0.2.1 --locked
           sed -i '/^build_cmd:/d' canbench.yml
           canbench __no_benchmark_has_this_name__ --less-verbose
       - name: 'List benchmarks'

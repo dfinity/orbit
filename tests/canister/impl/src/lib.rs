@@ -1,3 +1,9 @@
+#![expect(deprecated, reason = "ic-cdk 0.18 deprecates APIs used here")]
+#![expect(
+    unused_mut,
+    reason = "ic-cdk 0.18's macros copy the `mut` of arguments"
+)]
+
 use candid::{CandidType, Deserialize, Principal};
 use futures::future::join_all;
 use ic_cdk::api::call::call_raw;

@@ -156,14 +156,14 @@ impl InternetComputer {
 
         let balance = ic_ledger_types::account_balance(
             ledger_canister_id,
-            ic_ledger_types::AccountBalanceArgs {
+            &ic_ledger_types::AccountBalanceArgs {
                 account: *account_identifier,
             },
         )
         .await
         .map_err(|e| BlockchainApiError::FetchBalanceFailed {
             asset_id: Uuid::from_bytes(asset.id).hyphenated().to_string(),
-            info: format!("Could not get balance of asset {}({}) with address {} from canister {}. Reason: {}", asset.name, Uuid::from_bytes(asset.id).hyphenated(), account_identifier.to_hex(), ledger_canister_id, e.1),
+            info: format!("Could not get balance of asset {}({}) with address {} from canister {}. Reason: {}", asset.name, Uuid::from_bytes(asset.id).hyphenated(), account_identifier.to_hex(), ledger_canister_id, e),
         })?;
 
         Ok(balance.e8s())
@@ -233,7 +233,7 @@ impl InternetComputer {
 
         let block_height = ic_ledger_types::transfer(
             ledger_canister_id,
-            ic_ledger_types::TransferArgs {
+            &ic_ledger_types::TransferArgs {
                 amount: ic_ledger_types::Tokens::from_e8s(amount),
                 fee: ic_ledger_types::Tokens::from_e8s(transaction_fee),
                 created_at_time: Some(ic_ledger_types::Timestamp {
@@ -248,7 +248,7 @@ impl InternetComputer {
         )
         .await
         .map_err(|err| BlockchainApiError::BlockchainNetworkError {
-            info: format!("rejection_code: {:?}, err: {}", err.0, err.1),
+            info: err.to_string(),
         })?
         .map_err(|err| BlockchainApiError::TransactionSubmitFailed {
             info: match err {
@@ -274,7 +274,7 @@ impl InternetComputer {
 
         let transaction_hash = match ic_ledger_types::query_blocks(
             ledger_canister_id,
-            ic_ledger_types::GetBlocksArgs {
+            &ic_ledger_types::GetBlocksArgs {
                 length: 1,
                 start: block_height,
             },
@@ -299,8 +299,7 @@ impl InternetComputer {
 
             Err(e) => {
                 print(format!(
-                    "Error: could not query ICP ledger block at height {}:\nCode: {:?}\nMessage: {:?}",
-                    block_height, e.0, e.1
+                    "Error: could not query ICP ledger block at height {block_height}: {e}"
                 ));
                 None
             }

@@ -89,8 +89,8 @@ pub mod mocks {
             *principal == super::TEST_CONTROLLER_ID
         }
 
-        pub fn trap(message: &str) -> ! {
-            panic!("{}", message);
+        pub fn trap<T: AsRef<str>>(message: T) -> ! {
+            panic!("{}", message.as_ref());
         }
 
         pub fn print<S: AsRef<str>>(s: S) {

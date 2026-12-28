@@ -1,6 +1,8 @@
 //! Transport layer that defines the data transfer objects (DTOs) that are used to communicate
 //! with the clients of the canister.
 
+#![expect(deprecated, reason = "ic-cdk 0.18 deprecates APIs used here")]
+
 mod capabilities;
 pub use capabilities::*;
 

@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![cfg_attr(
+    test,
+    expect(deprecated, reason = "ic-cdk 0.18 deprecates APIs used here")
+)]
 
 use candid::Principal;
 use pocket_ic::PocketIc;

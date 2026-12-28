@@ -2,11 +2,15 @@ use crate::{core::ic_cdk::api::canister_balance, SERVICE_NAME};
 use ic_cdk_macros::query;
 use lazy_static::lazy_static;
 use orbit_essentials::api::{HeaderField, HttpRequest, HttpResponse};
-use orbit_essentials::http::{add_skip_certification_headers, not_found, parse_path};
+use orbit_essentials::http::{
+    add_skip_certification_headers, decode_http_request, not_found, parse_path,
+};
 use orbit_essentials::metrics::with_metrics_registry;
 
 // Canister entrypoints for the controller.
-#[query(name = "http_request", decoding_quota = 10000)]
+// `hidden`, as with `decode_with` the macro would declare the argument a `blob`.
+#[candid::candid_method(query)]
+#[query(name = "http_request", hidden, decode_with = "decode_http_request")]
 async fn http_request(request: HttpRequest) -> HttpResponse {
     let mut resp = CONTROLLER.router(request).await;
     add_skip_certification_headers(&mut resp);

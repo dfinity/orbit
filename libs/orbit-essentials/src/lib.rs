@@ -7,6 +7,8 @@
 //! - Ramdon number generation.
 //! - UUID generation.
 
+#![expect(deprecated, reason = "ic-cdk 0.18 deprecates APIs used here")]
+
 pub mod api;
 pub mod backup_snapshots;
 pub mod cdk;
