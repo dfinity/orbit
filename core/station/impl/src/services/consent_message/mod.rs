@@ -5,8 +5,13 @@
 //! station state and never changes it, and its cost is bounded by the size of the argument.
 //!
 //! Details read from the station state (e.g. the title and operation of an existing request) are
-//! only included when the caller is allowed to read them, so that consent messages do not
-//! disclose more than the rest of the station API.
+//! included when the caller is allowed to read them. There is one exception, for hardware wallets:
+//! the Ledger ICP app (4.2.18 and later) only accepts consent messages fetched anonymously or by
+//! the signing device itself, and the device cannot fetch them itself. So the approval and
+//! cancellation messages of a request that is still open (`Created`) are also returned to the
+//! anonymous principal. Request ids are random v4 UUIDs drawn from a CSPRNG seeded with
+//! `raw_rand`, so knowing the id of an open request is required; this exception is only applied
+//! once the station's random number generator has been seeded with `raw_rand`.
 mod display;
 mod operation;
 
@@ -19,14 +24,14 @@ use crate::{
     mappers::HelperMapper,
     models::{
         resource::{AccountResourceAction, RequestResourceAction, Resource, ResourceId},
-        Account, Request, RequestKey, User,
+        Account, Request, RequestKey, RequestStatus, User,
     },
     repositories::{
         AccountRepository, AssetRepository, RequestRepository, UserRepository, ACCOUNT_REPOSITORY,
         ASSET_REPOSITORY, REQUEST_REPOSITORY, USER_REPOSITORY,
     },
 };
-use candid::{CandidType, DecoderConfig};
+use candid::{CandidType, DecoderConfig, Principal};
 use lazy_static::lazy_static;
 use orbit_essentials::{repository::Repository, utils::timestamp_to_rfc3339};
 use serde::de::DeserializeOwned;
@@ -268,7 +273,7 @@ impl ConsentMessageService {
             Some(&timestamp_to_rfc3339(&request.expiration_dt)),
         );
 
-        // The requester is part of the request, which the caller is allowed to read.
+        // The requester is part of the request. Only the display name is shown, never an identity.
         if let Some(requester) = self.user_repository.get(&User::key(request.requested_by)) {
             message.add_text("Requested by", requester.name);
         }
@@ -306,10 +311,11 @@ impl ConsentMessageService {
         if !Authorization::is_allowed(
             ctx,
             &Resource::Request(RequestResourceAction::Read(ResourceId::Id(request.id))),
-        ) {
+        ) && !open_request_described_to_anonymous(&request, ctx)
+        {
             return Err(ConsentMessageError::ConsentMessageUnavailable {
                 reason: format!(
-                    "The details of request {} are only available to principals with read access to it. Fetch this consent message with a principal that can read the request, such as a read-only viewer of the station or the identity that signs the call; anonymous callers cannot read requests.",
+                    "The details of request {} are only available to principals with read access to it, or to the anonymous principal while the request is open. Fetch this consent message anonymously while the request awaits approval, or with a principal that can read the request.",
                     request_id.hyphenated()
                 ),
             });
@@ -317,6 +323,41 @@ impl ConsentMessageService {
 
         Ok(request)
     }
+}
+
+/// Whether an open request is described to an anonymous caller (see the module documentation).
+///
+/// The message is the same as for readers, except that account names follow the account read
+/// permissions (the anonymous principal sees account ids) and the requester is only named by the
+/// display name of the user, never by an identity.
+fn open_request_described_to_anonymous(request: &Request, ctx: &CallContext) -> bool {
+    ctx.caller() == Principal::anonymous()
+        && matches!(request.status, RequestStatus::Created)
+        && request_ids_are_unpredictable()
+}
+
+/// Whether request ids are drawn from a random number generator seeded with `raw_rand`.
+///
+/// Until the station has seeded its generator after an install or upgrade, ids are generated from
+/// a seed that is not secret, so open requests are not described to anonymous callers.
+#[cfg(not(test))]
+fn request_ids_are_unpredictable() -> bool {
+    orbit_essentials::utils::raw_rand_successful()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RNG_SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+fn request_ids_are_unpredictable() -> bool {
+    TEST_RNG_SEEDED.with(|seeded| seeded.get())
+}
+
+#[cfg(test)]
+fn set_test_rng_seeded(seeded: bool) {
+    TEST_RNG_SEEDED.with(|cell| cell.set(seeded));
 }
 
 /// Adds the fields identifying an existing request.

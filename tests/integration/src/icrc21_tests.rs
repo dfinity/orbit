@@ -1,8 +1,8 @@
 use crate::interfaces::{default_account, ICP};
 use crate::setup::{setup_new_env, WALLET_ADMIN_USER};
 use crate::utils::{
-    add_user, create_account, execute_request, get_icp_asset, get_request, get_user,
-    submit_request_approval, user_test_id,
+    add_user, create_account, get_icp_asset, get_request, get_user, submit_request_approval,
+    user_test_id,
 };
 use crate::TestEnv;
 use candid::{Encode, Principal};
@@ -10,14 +10,13 @@ use orbit_essentials::api::ApiResult;
 use pocket_ic::{query_candid_as, update_candid_as, PocketIc};
 use station_api::{
     AccountDTO, AddAccountOperationInput, AllowDTO, AuthScopeDTO, CancelRequestInput,
-    CreateRequestInput, CreateRequestResponse, EditPermissionOperationInput,
-    Icrc10SupportedStandard, Icrc21ConsentMessage, Icrc21ConsentMessageMetadata,
-    Icrc21ConsentMessageRequest, Icrc21ConsentMessageResponse, Icrc21ConsentMessageSpec,
-    Icrc21DeviceSpec, Icrc21Error, Icrc21FieldsDisplay, Icrc21TextValue, Icrc21TokenAmount,
-    Icrc21Value, QuorumDTO, RequestApprovalStatusDTO, RequestDTO, RequestExecutionScheduleDTO,
-    RequestOperationInput, RequestPolicyRuleDTO, RequestResourceActionDTO, RequestStatusDTO,
-    ResourceDTO, ResourceIdDTO, SubmitRequestApprovalInput, SubmitRequestApprovalResponse,
-    TransferOperationInput, UserDTO, UserSpecifierDTO,
+    CancelRequestResponse, CreateRequestInput, CreateRequestResponse, Icrc10SupportedStandard,
+    Icrc21ConsentMessage, Icrc21ConsentMessageMetadata, Icrc21ConsentMessageRequest,
+    Icrc21ConsentMessageResponse, Icrc21ConsentMessageSpec, Icrc21DeviceSpec, Icrc21Error,
+    Icrc21FieldsDisplay, Icrc21TextValue, Icrc21TokenAmount, Icrc21Value, QuorumDTO,
+    RequestApprovalStatusDTO, RequestDTO, RequestExecutionScheduleDTO, RequestOperationInput,
+    RequestPolicyRuleDTO, RequestStatusDTO, SubmitRequestApprovalInput,
+    SubmitRequestApprovalResponse, TransferOperationInput, UserDTO, UserSpecifierDTO,
 };
 
 fn consent_request(
@@ -308,13 +307,42 @@ fn describes_request_creation_and_approval() {
     assert_eq!(display.intent, "Cancel request");
     assert_eq!(field(&display, "Title"), &text("Pay the auditors"));
 
-    // Callers that cannot read the request do not get its details.
-    for caller in [Principal::anonymous(), user_test_id(3)] {
-        match consent_message_update(&env, station, caller, &approval_consent) {
-            Err(Icrc21Error::ConsentMessageUnavailable(_)) => {}
-            response => panic!("expected the message to be unavailable, got {response:?}"),
-        }
+    // Principals that cannot read the request do not get its details.
+    match consent_message_update(&env, station, user_test_id(3), &approval_consent) {
+        Err(Icrc21Error::ConsentMessageUnavailable(_)) => {}
+        response => panic!("expected the message to be unavailable, got {response:?}"),
     }
+
+    // While the request is open, the anonymous principal gets the approver's message, except the
+    // account name, which follows the account read permission.
+    let anonymous_display = fields_display(consent_message_update(
+        &env,
+        station,
+        Principal::anonymous(),
+        &approval_consent,
+    ));
+    let approver_display = fields_display(consent_message_update(
+        &env,
+        station,
+        approver_identity,
+        &approval_consent,
+    ));
+    assert_eq!(
+        field(&anonymous_display, "From account"),
+        &text(&account.id)
+    );
+    let without_account = |display: &Icrc21FieldsDisplay| -> Vec<(String, Icrc21Value)> {
+        display
+            .fields
+            .iter()
+            .filter(|(label, _)| label != "From account")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        without_account(&anonymous_display),
+        without_account(&approver_display)
+    );
 
     // Building consent messages does not change the request.
     let unchanged = get_request(&env, WALLET_ADMIN_USER, station, request.clone());
@@ -386,67 +414,99 @@ fn rejects_unsupported_calls() {
     ));
 }
 
+fn assert_unavailable_to_anonymous(
+    env: &PocketIc,
+    station: Principal,
+    consent: &Icrc21ConsentMessageRequest,
+) {
+    match consent_message_update(env, station, Principal::anonymous(), consent) {
+        Err(Icrc21Error::ConsentMessageUnavailable(info)) => {
+            assert!(!info.description.contains("Pay the auditors"));
+        }
+        response => panic!("expected the message to be unavailable, got {response:?}"),
+    }
+}
+
+fn create_transfer_request(
+    env: &PocketIc,
+    station: Principal,
+    input: &CreateRequestInput,
+) -> RequestDTO {
+    let res: (ApiResult<CreateRequestResponse>,) = update_candid_as(
+        env,
+        station,
+        WALLET_ADMIN_USER,
+        "create_request",
+        (input.clone(),),
+    )
+    .unwrap();
+    let request = res.0.unwrap().request;
+    assert!(matches!(request.status, RequestStatusDTO::Created));
+    request
+}
+
+fn approval_consent(
+    request_id: &str,
+    decision: RequestApprovalStatusDTO,
+) -> Icrc21ConsentMessageRequest {
+    consent_request(
+        "approve_request",
+        Encode!(&SubmitRequestApprovalInput {
+            decision,
+            request_id: request_id.to_string(),
+            reason: None,
+        })
+        .unwrap(),
+        Some(Icrc21DeviceSpec::FieldsDisplay),
+    )
+}
+
+fn cancel_consent(request_id: &str) -> Icrc21ConsentMessageRequest {
+    consent_request(
+        "cancel_request",
+        Encode!(&CancelRequestInput {
+            request_id: request_id.to_string(),
+            reason: None,
+        })
+        .unwrap(),
+        Some(Icrc21DeviceSpec::FieldsDisplay),
+    )
+}
+
 #[test]
-fn hardware_wallet_flow_with_viewer_and_approve_request() {
+fn hardware_wallet_flow_with_anonymous_consent_and_approve_request() {
     let TestEnv {
         env, canister_ids, ..
     } = setup_new_env();
     let station = canister_ids.station;
 
     let TransferSetup {
+        admin,
         approver_identity,
         beneficiary,
         create_request_input,
         ..
     } = setup_transfer(&env, station);
 
-    // A read-only viewer: it may read every request, but it is not an approver.
-    let viewer_identity = user_test_id(4);
-    let viewer = add_user(&env, viewer_identity, vec![], station);
-    execute_request(
-        &env,
-        WALLET_ADMIN_USER,
-        station,
-        RequestOperationInput::EditPermission(EditPermissionOperationInput {
-            resource: ResourceDTO::Request(RequestResourceActionDTO::Read(ResourceIdDTO::Any)),
-            auth_scope: Some(AuthScopeDTO::Restricted),
-            users: Some(vec![viewer.id.clone()]),
-            user_groups: Some(vec![]),
-        }),
-    )
-    .unwrap();
     // A user without read access to requests.
     let outsider_identity = user_test_id(5);
     add_user(&env, outsider_identity, vec![], station);
 
-    let res: (ApiResult<CreateRequestResponse>,) = update_candid_as(
-        &env,
-        station,
-        WALLET_ADMIN_USER,
-        "create_request",
-        (create_request_input,),
-    )
-    .unwrap();
-    let request = res.0.unwrap().request;
-
+    let request = create_transfer_request(&env, station, &create_request_input);
     let approval = SubmitRequestApprovalInput {
         decision: RequestApprovalStatusDTO::Approved,
         request_id: request.id.clone(),
         reason: None,
     };
-    let approval_consent = consent_request(
-        "approve_request",
-        Encode!(&approval).unwrap(),
-        Some(Icrc21DeviceSpec::FieldsDisplay),
-    );
+    let consent = approval_consent(&request.id, RequestApprovalStatusDTO::Approved);
 
-    // The signing tool fetches the consent message with the viewer principal and gets the full
-    // message for the call that the approver signs.
+    // The signing tool fetches the consent message anonymously, as the Ledger ICP app requires,
+    // and gets the full message for the call that the approver signs.
     let display = fields_display(consent_message_update(
         &env,
         station,
-        viewer_identity,
-        &approval_consent,
+        Principal::anonymous(),
+        &consent,
     ));
     assert_eq!(display.intent, "Approve request");
     assert_eq!(
@@ -467,40 +527,40 @@ fn hardware_wallet_flow_with_viewer_and_approve_request() {
         })
     );
     assert_eq!(field(&display, "To"), &text(&beneficiary));
-
-    // Anonymous callers and users without read access get a clear error instead.
-    for caller in [Principal::anonymous(), outsider_identity] {
-        match consent_message_update(&env, station, caller, &approval_consent) {
-            Err(Icrc21Error::ConsentMessageUnavailable(info)) => {
-                assert!(
-                    info.description.contains(
-                        "Fetch this consent message with a principal that can read the request"
-                    ),
-                    "{}",
-                    info.description
-                );
-                assert!(!info.description.contains("Pay the auditors"));
+    // The requester is named by display name, never by identity.
+    assert_eq!(field(&display, "Requested by"), &text(&admin.name));
+    let requester_identities: Vec<String> =
+        admin.identities.iter().map(|id| id.to_text()).collect();
+    for (_, value) in &display.fields {
+        if let Icrc21Value::Text(Icrc21TextValue { content }) = value {
+            for identity in &requester_identities {
+                assert!(!content.contains(identity.as_str()), "{content}");
             }
-            response => panic!("expected the message to be unavailable, got {response:?}"),
         }
     }
-
-    // The viewer can read the request but cannot approve it.
-    let res: (ApiResult<SubmitRequestApprovalResponse>,) = update_candid_as(
+    // The cancellation message is available too while the request is open.
+    let cancel_display = fields_display(consent_message_update(
         &env,
         station,
-        viewer_identity,
-        "approve_request",
-        (approval.clone(),),
-    )
-    .unwrap();
-    assert!(res.0.is_err(), "{:?}", res.0);
-    assert_eq!(
-        get_request(&env, WALLET_ADMIN_USER, station, request.clone())
-            .approvals
-            .len(),
-        request.approvals.len()
-    );
+        Principal::anonymous(),
+        &cancel_consent(&request.id),
+    ));
+    assert_eq!(cancel_display.intent, "Cancel request");
+
+    // An authenticated user without read access still gets a clear error.
+    match consent_message_update(&env, station, outsider_identity, &consent) {
+        Err(Icrc21Error::ConsentMessageUnavailable(info)) => {
+            assert!(
+                info.description.contains(
+                    "Fetch this consent message anonymously while the request awaits approval"
+                ),
+                "{}",
+                info.description
+            );
+            assert!(!info.description.contains("Pay the auditors"));
+        }
+        response => panic!("expected the message to be unavailable, got {response:?}"),
+    }
 
     // The approver signs `approve_request`, which records the approval like
     // `submit_request_approval`. The requester approved on creation, so this is the second of the
@@ -522,4 +582,71 @@ fn hardware_wallet_flow_with_viewer_and_approve_request() {
         .any(|approval| approval.approver_id == approver.id
             && matches!(approval.status, RequestApprovalStatusDTO::Approved)));
     assert!(!matches!(approved.status, RequestStatusDTO::Created));
+
+    // Once the request is no longer open, anonymous callers no longer get its details.
+    assert_unavailable_to_anonymous(&env, station, &consent);
+    assert_unavailable_to_anonymous(&env, station, &cancel_consent(&request.id));
+
+    // Let the approved transfer finish (it completes or fails, the account holds no funds);
+    // either way the request stays unavailable to anonymous callers.
+    for _ in 0..10 {
+        env.tick();
+    }
+    let finished = get_request(&env, WALLET_ADMIN_USER, station, approved);
+    assert!(
+        matches!(
+            finished.status,
+            RequestStatusDTO::Completed { .. }
+                | RequestStatusDTO::Failed { .. }
+                | RequestStatusDTO::Processing { .. }
+                | RequestStatusDTO::Approved
+        ),
+        "{:?}",
+        finished.status
+    );
+    assert_unavailable_to_anonymous(&env, station, &consent);
+
+    // A rejected request.
+    let rejected = create_transfer_request(&env, station, &create_request_input);
+    submit_request_approval(
+        &env,
+        approver_identity,
+        station,
+        rejected.clone(),
+        RequestApprovalStatusDTO::Rejected,
+    );
+    let rejected = get_request(&env, WALLET_ADMIN_USER, station, rejected);
+    assert!(
+        matches!(rejected.status, RequestStatusDTO::Rejected),
+        "{:?}",
+        rejected.status
+    );
+    assert_unavailable_to_anonymous(
+        &env,
+        station,
+        &approval_consent(&rejected.id, RequestApprovalStatusDTO::Approved),
+    );
+
+    // A cancelled request.
+    let cancelled = create_transfer_request(&env, station, &create_request_input);
+    let res: (ApiResult<CancelRequestResponse>,) = update_candid_as(
+        &env,
+        station,
+        WALLET_ADMIN_USER,
+        "cancel_request",
+        (CancelRequestInput {
+            request_id: cancelled.id.clone(),
+            reason: None,
+        },),
+    )
+    .unwrap();
+    assert!(matches!(
+        res.0.unwrap().request.status,
+        RequestStatusDTO::Cancelled { .. }
+    ));
+    assert_unavailable_to_anonymous(
+        &env,
+        station,
+        &approval_consent(&cancelled.id, RequestApprovalStatusDTO::Approved),
+    );
 }

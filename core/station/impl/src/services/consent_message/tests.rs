@@ -1448,10 +1448,56 @@ fn fails_for_requests_that_do_not_exist() {
     }
 }
 
+/// The approval and cancellation calls of a request, as (method, argument) pairs.
+fn request_calls(request_id: &str) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        (
+            "submit_request_approval",
+            Encode!(&SubmitRequestApprovalInput {
+                decision: RequestApprovalStatusDTO::Approved,
+                request_id: request_id.to_string(),
+                reason: None,
+            })
+            .unwrap(),
+        ),
+        (
+            "approve_request",
+            Encode!(&SubmitRequestApprovalInput {
+                decision: RequestApprovalStatusDTO::Rejected,
+                request_id: request_id.to_string(),
+                reason: None,
+            })
+            .unwrap(),
+        ),
+        (
+            "cancel_request",
+            Encode!(&CancelRequestInput {
+                request_id: request_id.to_string(),
+                reason: None,
+            })
+            .unwrap(),
+        ),
+    ]
+}
+
+fn assert_unavailable(result: Result<Icrc21ConsentInfo, ConsentMessageError>) {
+    match result {
+        Err(ConsentMessageError::ConsentMessageUnavailable { reason }) => {
+            assert!(!reason.contains("Pay the auditors"));
+            // The error tells the signer how to get the message.
+            assert!(
+                reason.contains("Fetch this consent message anonymously while the request awaits approval, or with a principal that can read the request"),
+                "{reason}"
+            );
+        }
+        result => panic!("expected the message to be unavailable, got {result:?}"),
+    }
+}
+
 #[test]
 fn does_not_disclose_requests_to_callers_that_cannot_read_them() {
     let ctx = setup();
-    let request = store_request(&ctx, mock_request().operation);
+    let mut request = store_request(&ctx, mock_request().operation);
     let request_id = Uuid::from_bytes(request.id).hyphenated().to_string();
 
     let other_principal = Principal::from_slice(&[8; 29]);
@@ -1459,53 +1505,85 @@ fn does_not_disclose_requests_to_callers_that_cannot_read_them() {
     other_user.identities = vec![other_principal];
     USER_REPOSITORY.insert(other_user.to_key(), other_user);
 
-    for call_ctx in [ctx.anonymous_ctx.clone(), CallContext::new(other_principal)] {
-        for (method, arg) in [
-            (
-                "submit_request_approval",
-                Encode!(&SubmitRequestApprovalInput {
-                    decision: RequestApprovalStatusDTO::Approved,
-                    request_id: request_id.clone(),
-                    reason: None,
-                })
-                .unwrap(),
-            ),
-            (
-                "approve_request",
-                Encode!(&SubmitRequestApprovalInput {
-                    decision: RequestApprovalStatusDTO::Approved,
-                    request_id: request_id.clone(),
-                    reason: None,
-                })
-                .unwrap(),
-            ),
-            (
-                "cancel_request",
-                Encode!(&CancelRequestInput {
-                    request_id: request_id.clone(),
-                    reason: None,
-                })
-                .unwrap(),
-            ),
-        ] {
-            let result = ctx
-                .service
-                .consent_message(&consent_request(method, arg, None), &call_ctx);
+    // Authenticated principals need read access, even while the request is open.
+    for (method, arg) in request_calls(&request_id) {
+        assert_unavailable(ctx.service.consent_message(
+            &consent_request(method, arg, None),
+            &CallContext::new(other_principal),
+        ));
+    }
 
-            match result {
-                Err(ConsentMessageError::ConsentMessageUnavailable { reason }) => {
-                    assert!(!reason.contains("Pay the auditors"));
-                    // The error tells the signer how to get the message.
-                    assert!(
-                        reason.contains(
-                            "Fetch this consent message with a principal that can read the request"
-                        ),
-                        "{reason}"
-                    );
-                }
-                result => panic!("expected the message to be unavailable, got {result:?}"),
+    // Anonymous callers only get the message of open requests.
+    for status in [
+        RequestStatus::Approved,
+        RequestStatus::Rejected,
+        RequestStatus::Scheduled { scheduled_at: 1 },
+        RequestStatus::Processing { started_at: 1 },
+        RequestStatus::Completed { completed_at: 1 },
+        RequestStatus::Failed { reason: None },
+        RequestStatus::Cancelled { reason: None },
+    ] {
+        request.status = status;
+        REQUEST_REPOSITORY.insert(request.to_key(), request.clone());
+        for (method, arg) in request_calls(&request_id) {
+            assert_unavailable(
+                ctx.service
+                    .consent_message(&consent_request(method, arg, None), &ctx.anonymous_ctx),
+            );
+        }
+    }
+}
+
+#[test]
+fn does_not_describe_open_requests_to_anonymous_callers_before_the_rng_is_seeded() {
+    let ctx = setup();
+    let request = store_request(&ctx, mock_request().operation);
+    let request_id = Uuid::from_bytes(request.id).hyphenated().to_string();
+
+    super::set_test_rng_seeded(false);
+    for (method, arg) in request_calls(&request_id) {
+        assert_unavailable(
+            ctx.service
+                .consent_message(&consent_request(method, arg, None), &ctx.anonymous_ctx),
+        );
+    }
+    super::set_test_rng_seeded(true);
+}
+
+#[test]
+fn describes_open_requests_to_anonymous_callers() {
+    let ctx = setup();
+    let request = store_request(&ctx, mock_request().operation);
+    let request_id = Uuid::from_bytes(request.id).hyphenated().to_string();
+    let requester_identities: Vec<String> =
+        ctx.user.identities.iter().map(|id| id.to_text()).collect();
+
+    for (method, arg) in request_calls(&request_id) {
+        let anonymous =
+            field_texts(&fields_display(&ctx, &ctx.anonymous_ctx, method, arg.clone()).unwrap());
+        let reader = field_texts(&fields_display(&ctx, &ctx.user_ctx, method, arg).unwrap());
+
+        assert_eq!(field(&anonymous, "Request ID"), request_id);
+        assert_eq!(field(&anonymous, "Title"), "Pay the auditors");
+        assert_eq!(field(&anonymous, "Amount"), "0.000001 ICP");
+        // The requester is named by display name only.
+        assert_eq!(field(&anonymous, "Requested by"), "Alice");
+        for (_, value) in &anonymous {
+            for identity in &requester_identities {
+                assert!(!value.contains(identity.as_str()), "{value}");
             }
         }
+
+        // Apart from account names, which follow the account read permission, the anonymous
+        // message is the one readers get.
+        let without_accounts = |fields: &[(String, String)]| -> Vec<(String, String)> {
+            fields
+                .iter()
+                .filter(|(label, _)| !label.to_lowercase().contains("account"))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(without_accounts(&anonymous), without_accounts(&reader));
     }
 }
 

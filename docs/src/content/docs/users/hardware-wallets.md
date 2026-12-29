@@ -21,20 +21,21 @@ The station also lists the standards it supports with `icrc10_supported_standard
 
 ## **Who Can Fetch a Consent Message**
 
-Consent messages describe a call from the station data, and they never show more than the person fetching them could read through the station otherwise:
+Consent messages describe a call from the station data:
 
 - **Creating a request:** anyone can fetch the message. Account names are only shown to principals that can read the account, others see the account id.
-- **Approving or cancelling a request:** the message includes the stored request, so it is only returned to principals that can read that request. Anyone else, including anonymous callers, gets a `ConsentMessageUnavailable` error that says a principal with read access must fetch the message.
+- **Approving or cancelling a request:** the message includes the stored request. It is returned to principals that can read that request, and to the anonymous principal while the request is still open (awaiting approvals). Once the request has been approved, rejected, cancelled or executed, only principals that can read it get the message; anyone else gets a `ConsentMessageUnavailable` error.
 
-## **Recommended Setup for Hardware Wallets**
+The anonymous principal gets the same message as readers, except that account names follow the account read permission (it sees account ids) and the requester is shown by user name, never by identity. Request ids are random, so only someone who was given the id of an open request can fetch its description.
 
-Signing tools usually fetch consent messages separately from the signing device, often anonymously. Because anonymous callers cannot read requests, the supported way to approve and cancel requests with a hardware wallet is the following:
+## **Approving and Cancelling with a Ledger**
 
-1. **Create a read-only viewer.** Add a user to the station for the signing tool, with its own principal (for example a key stored by the signing tool). Do not add it to any approver group or approval policy.
-2. **Allow the viewer to read requests.** In **Settings > User Groups & Permissions > Manage Permissions** (see [Permissions & Policies](permissions-policies)), add the viewer user to the **Read** permission for **Requests**. Only approvers can approve a request and only its requester can cancel it, so the viewer cannot do either.
-3. **Fetch with the viewer, sign with the device.** The signing tool calls `icrc21_canister_call_consent_message` with the viewer principal, passing the call the hardware wallet will sign (for example `approve_request` with the request id and decision). The station returns the full description of the request. The hardware wallet shows it and signs the call with the approver's own identity.
+The Ledger ICP app (version 4.2.18 and later) only accepts a consent message that was fetched by the anonymous principal or by the device's own principal, and the device cannot fetch it itself. Signing tools therefore:
 
-The approver's identity on the hardware wallet stays the only identity that can approve; the viewer only allows the signing tool to show the request on the device.
+1. Call `icrc21_canister_call_consent_message` **anonymously**, passing the call the device will sign (for example `approve_request` with the request id and decision), while the request is open.
+2. Pass the consent request, the call and the certificate of the consent response to the device, which verifies the certificate, shows the message and signs the call with the approver's identity.
+
+The approver's identity on the hardware wallet stays the only identity that can approve or cancel; fetching the message anonymously only lets the signing tool show the request on the device. A request that is no longer open cannot be approved or cancelled, so its message is not needed for signing.
 
 ## **How Messages Appear on the Device**
 
