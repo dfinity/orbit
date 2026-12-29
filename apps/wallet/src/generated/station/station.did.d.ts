@@ -1214,6 +1214,7 @@ export interface DisplayUser {
    */
   'name' : string,
 }
+export interface DurationSeconds { 'amount' : bigint }
 export interface EditAccountOperation {
   /**
    * The input to the request to edit the account.
@@ -5318,10 +5319,17 @@ export type SystemUpgraderInput = {
       'wasm_module' : Uint8Array | number[],
     }
   };
+export interface TextValue { 'content' : string }
 /**
  * The timestamp type used in the canister.
  */
 export type TimestampRFC3339 = string;
+export interface TimestampSeconds { 'amount' : bigint }
+export interface TokenAmount {
+  'decimals' : number,
+  'amount' : bigint,
+  'symbol' : string,
+}
 /**
  * A record type that can be used to represent a transfer in a given account.
  */
@@ -5677,6 +5685,13 @@ export type UserStatus = {
  */
 export type ValidationMethodResourceTarget = { 'No' : null } |
   { 'ValidationMethod' : CanisterMethod };
+/**
+ * The value of a field of an ICRC-21 consent message for a fields display.
+ */
+export type Value = { 'Text' : TextValue } |
+  { 'TokenAmount' : TokenAmount } |
+  { 'TimestampSeconds' : TimestampSeconds } |
+  { 'DurationSeconds' : DurationSeconds };
 export interface WasmModuleExtraChunks {
   /**
    * The hash of the assembled wasm module.
@@ -5690,6 +5705,149 @@ export interface WasmModuleExtraChunks {
    * The name of the asset containing extra chunks in the asset canister.
    */
   'extra_chunks_key' : string,
+}
+/**
+ * A standard supported by the canister, as listed by ICRC-10.
+ */
+export interface icrc10_supported_standard { 'url' : string, 'name' : string }
+export interface icrc21_consent_info {
+  /**
+   * Metadata of the consent message.
+   */
+  'metadata' : icrc21_consent_message_metadata,
+  /**
+   * The human readable description of what the canister call does.
+   */
+  'consent_message' : icrc21_consent_message,
+}
+export type icrc21_consent_message = {
+    /**
+     * A plain text message for a fields display.
+     */
+    'FieldsDisplayMessage' : {
+      /**
+       * The fields of the canister call to review, e.g. "Request ID".
+       */
+      'fields' : Array<[string, Value]>,
+      /**
+       * The context and type of the canister call, e.g. "Approve request".
+       */
+      'intent' : string,
+    }
+  } |
+  {
+    /**
+     * A Markdown formatted message for a generic display.
+     */
+    'GenericDisplayMessage' : string
+  };
+/**
+ * The metadata of an ICRC-21 consent message.
+ */
+export interface icrc21_consent_message_metadata {
+  /**
+   * The local timezone offset of the user in minutes from UTC.
+   */
+  'utc_offset_minutes' : [] | [number],
+  /**
+   * BCP-47 language tag. See https://www.rfc-editor.org/rfc/bcp/bcp47.txt
+   */
+  'language' : string,
+}
+/**
+ * The canister call to describe in an ICRC-21 consent message.
+ */
+export interface icrc21_consent_message_request {
+  /**
+   * Argument of the canister call.
+   */
+  'arg' : Uint8Array | number[],
+  /**
+   * Method name of the canister call.
+   */
+  'method' : string,
+  /**
+   * User preferences with regards to the consent message presented to the end-user.
+   */
+  'user_preferences' : icrc21_consent_message_spec,
+}
+export type icrc21_consent_message_response = {
+    /**
+     * The consent message for the canister call.
+     */
+    'Ok' : icrc21_consent_info
+  } |
+  {
+    /**
+     * The reason why no consent message is provided.
+     */
+    'Err' : icrc21_error
+  };
+/**
+ * The preferences of the user for an ICRC-21 consent message.
+ */
+export interface icrc21_consent_message_spec {
+  /**
+   * Metadata of the consent message.
+   */
+  'metadata' : icrc21_consent_message_metadata,
+  /**
+   * The type of display that presents the consent message to the user.
+   */
+  'device_spec' : [] | [
+    {
+        /**
+         * A display able to render Markdown, with line wrapping and pagination.
+         */
+        'GenericDisplay' : null
+      } |
+      {
+        /**
+         * A display able to show a list of fields, each with a title and plain text content.
+         */
+        'FieldsDisplay' : null
+      }
+  ],
+}
+export type icrc21_error = {
+    /**
+     * Any error not covered by the other variants.
+     */
+    'GenericError' : {
+      /**
+       * Technical description of the error, intended for developers.
+       */
+      'description' : string,
+      /**
+       * Machine parsable error category.
+       */
+      'error_code' : bigint,
+    }
+  } |
+  {
+    /**
+     * The payment for the consent message was missing or insufficient.
+     */
+    'InsufficientPayment' : icrc21_error_info
+  } |
+  {
+    /**
+     * The canister does not support the call, e.g. the method is unknown, the argument cannot
+     * be decoded or the call would be rejected.
+     */
+    'UnsupportedCanisterCall' : icrc21_error_info
+  } |
+  {
+    /**
+     * The canister cannot produce a consent message for the call.
+     */
+    'ConsentMessageUnavailable' : icrc21_error_info
+  };
+export interface icrc21_error_info {
+  /**
+   * Technical description of the error, intended for developers.
+   */
+  'description' : string,
 }
 /**
  * The Station service definition.
@@ -5818,6 +5976,25 @@ export interface _SERVICE {
    * HTTP Protocol interface.
    */
   'http_request' : ActorMethod<[HttpRequest], HttpResponse>,
+  /**
+   * Returns the list of standards that the station implements (ICRC-10).
+   */
+  'icrc10_supported_standards' : ActorMethod<
+    [],
+    Array<icrc10_supported_standard>
+  >,
+  /**
+   * Returns a human readable consent message for a call to the station (ICRC-21).
+   * 
+   * Supported methods: `create_request`, `submit_request_approval` and `cancel_request`.
+   * 
+   * Details that are read from the station state, such as the title and the operation of an
+   * existing request, are only returned to callers that are allowed to read them.
+   */
+  'icrc21_canister_call_consent_message' : ActorMethod<
+    [icrc21_consent_message_request],
+    icrc21_consent_message_response
+  >,
   /**
    * List all transfers from the requested account.
    */

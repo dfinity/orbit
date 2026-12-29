@@ -76,3 +76,6 @@ pub use asset::*;
 
 mod named_rule;
 pub use named_rule::*;
+
+mod consent_message;
+pub use consent_message::*;

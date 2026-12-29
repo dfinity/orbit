@@ -3412,6 +3412,117 @@ type NotifyFailedStationUpgradeResult = variant {
   Err : Error;
 };
 
+// The metadata of an ICRC-21 consent message.
+type icrc21_consent_message_metadata = record {
+  // BCP-47 language tag. See https://www.rfc-editor.org/rfc/bcp/bcp47.txt
+  language : text;
+  // The local timezone offset of the user in minutes from UTC.
+  utc_offset_minutes : opt int16;
+};
+
+// The preferences of the user for an ICRC-21 consent message.
+type icrc21_consent_message_spec = record {
+  // Metadata of the consent message.
+  metadata : icrc21_consent_message_metadata;
+  // The type of display that presents the consent message to the user.
+  device_spec : opt variant {
+    // A display able to render Markdown, with line wrapping and pagination.
+    GenericDisplay;
+    // A display able to show a list of fields, each with a title and plain text content.
+    FieldsDisplay;
+  };
+};
+
+// The canister call to describe in an ICRC-21 consent message.
+type icrc21_consent_message_request = record {
+  // Method name of the canister call.
+  method : text;
+  // Argument of the canister call.
+  arg : blob;
+  // User preferences with regards to the consent message presented to the end-user.
+  user_preferences : icrc21_consent_message_spec;
+};
+
+type TokenAmount = record {
+  decimals : nat8;
+  amount : nat64;
+  symbol : text;
+};
+
+type TimestampSeconds = record {
+  amount : nat64;
+};
+
+type DurationSeconds = record {
+  amount : nat64;
+};
+
+type TextValue = record {
+  content : text;
+};
+
+// The value of a field of an ICRC-21 consent message for a fields display.
+type Value = variant {
+  TokenAmount : TokenAmount;
+  TimestampSeconds : TimestampSeconds;
+  DurationSeconds : DurationSeconds;
+  Text : TextValue;
+};
+
+type icrc21_consent_message = variant {
+  // A Markdown formatted message for a generic display.
+  GenericDisplayMessage : text;
+  // A plain text message for a fields display.
+  FieldsDisplayMessage : record {
+    // The context and type of the canister call, e.g. "Approve request".
+    intent : text;
+    // The fields of the canister call to review, e.g. "Request ID".
+    fields : vec record { text; Value };
+  };
+};
+
+type icrc21_consent_info = record {
+  // The human readable description of what the canister call does.
+  consent_message : icrc21_consent_message;
+  // Metadata of the consent message.
+  metadata : icrc21_consent_message_metadata;
+};
+
+type icrc21_error_info = record {
+  // Technical description of the error, intended for developers.
+  description : text;
+};
+
+type icrc21_error = variant {
+  // The canister does not support the call, e.g. the method is unknown, the argument cannot
+  // be decoded or the call would be rejected.
+  UnsupportedCanisterCall : icrc21_error_info;
+  // The canister cannot produce a consent message for the call.
+  ConsentMessageUnavailable : icrc21_error_info;
+  // The payment for the consent message was missing or insufficient.
+  InsufficientPayment : icrc21_error_info;
+  // Any error not covered by the other variants.
+  GenericError : record {
+    // Machine parsable error category.
+    error_code : nat;
+    // Technical description of the error, intended for developers.
+    description : text;
+  };
+};
+
+type icrc21_consent_message_response = variant {
+  // The consent message for the canister call.
+  Ok : icrc21_consent_info;
+  // The reason why no consent message is provided.
+  Err : icrc21_error;
+};
+
+// A standard supported by the canister, as listed by ICRC-10.
+type icrc10_supported_standard = record {
+  name : text;
+  url : text;
+};
+
 // The Station service definition.
 service : (opt SystemInstall) -> {
   // Check if the station is healthy and ready to be used.
@@ -3512,4 +3623,13 @@ service : (opt SystemInstall) -> {
   get_named_rule : (input : GetNamedRuleInput) -> (GetNamedRuleResult) query;
   // List named rules that the caller has access to.
   list_named_rules : (input : ListNamedRulesInput) -> (ListNamedRulesResult) query;
+  // Returns a human readable consent message for a call to the station (ICRC-21).
+  //
+  // Supported methods: `create_request`, `submit_request_approval` and `cancel_request`.
+  //
+  // Details that are read from the station state, such as the title and the operation of an
+  // existing request, are only returned to callers that are allowed to read them.
+  icrc21_canister_call_consent_message : (icrc21_consent_message_request) -> (icrc21_consent_message_response);
+  // Returns the list of standards that the station implements (ICRC-10).
+  icrc10_supported_standards : () -> (vec icrc10_supported_standard) query;
 };

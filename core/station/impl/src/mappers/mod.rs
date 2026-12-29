@@ -60,3 +60,5 @@ pub mod resource;
 pub mod authorization;
 
 pub mod named_rule;
+
+mod consent_message;

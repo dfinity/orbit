@@ -54,3 +54,6 @@ pub use asset::*;
 
 mod named_rule;
 pub use named_rule::*;
+
+mod icrc21;
+pub use icrc21::*;
