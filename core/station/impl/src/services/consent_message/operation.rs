@@ -269,10 +269,9 @@ pub fn add_operation_fields(
                 symbol: operation.from_asset.symbol.clone(),
                 decimals: operation.from_asset.decimals,
             };
-            let account_name = operation
-                .from_account
-                .as_ref()
-                .map(|account| account.name.clone());
+            // The account name follows the account read permission of the caller, as when the
+            // request is created, rather than the name recorded in the request.
+            let account_name = lookup.account_name(&operation.input.from_account_id);
             transfer(
                 message,
                 &operation.input,

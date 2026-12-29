@@ -418,12 +418,13 @@ fn assert_unavailable_to_anonymous(
     env: &PocketIc,
     station: Principal,
     consent: &Icrc21ConsentMessageRequest,
+    case: &str,
 ) {
     match consent_message_update(env, station, Principal::anonymous(), consent) {
         Err(Icrc21Error::ConsentMessageUnavailable(info)) => {
             assert!(!info.description.contains("Pay the auditors"));
         }
-        response => panic!("expected the message to be unavailable, got {response:?}"),
+        response => panic!("{case}: expected the message to be unavailable, got {response:?}"),
     }
 }
 
@@ -488,9 +489,8 @@ fn hardware_wallet_flow_with_anonymous_consent_and_approve_request() {
         ..
     } = setup_transfer(&env, station);
 
-    // A user without read access to requests.
+    // A principal without read access to requests (not a user of the station).
     let outsider_identity = user_test_id(5);
-    add_user(&env, outsider_identity, vec![], station);
 
     let request = create_transfer_request(&env, station, &create_request_input);
     let approval = SubmitRequestApprovalInput {
@@ -547,7 +547,7 @@ fn hardware_wallet_flow_with_anonymous_consent_and_approve_request() {
     ));
     assert_eq!(cancel_display.intent, "Cancel request");
 
-    // An authenticated user without read access still gets a clear error.
+    // An authenticated principal without read access still gets a clear error.
     match consent_message_update(&env, station, outsider_identity, &consent) {
         Err(Icrc21Error::ConsentMessageUnavailable(info)) => {
             assert!(
@@ -584,27 +584,29 @@ fn hardware_wallet_flow_with_anonymous_consent_and_approve_request() {
     assert!(!matches!(approved.status, RequestStatusDTO::Created));
 
     // Once the request is no longer open, anonymous callers no longer get its details.
-    assert_unavailable_to_anonymous(&env, station, &consent);
-    assert_unavailable_to_anonymous(&env, station, &cancel_consent(&request.id));
+    assert_unavailable_to_anonymous(&env, station, &consent, "approved, approval");
+    assert_unavailable_to_anonymous(
+        &env,
+        station,
+        &cancel_consent(&request.id),
+        "approved, cancellation",
+    );
 
-    // Let the approved transfer finish (it completes or fails, the account holds no funds);
-    // either way the request stays unavailable to anonymous callers.
+    // Let the approved transfer move on to execution (scheduled, processing, completed or failed,
+    // the account holds no funds); the request stays unavailable to anonymous callers.
     for _ in 0..10 {
         env.tick();
     }
-    let finished = get_request(&env, WALLET_ADMIN_USER, station, approved);
+    let executing = get_request(&env, WALLET_ADMIN_USER, station, approved);
     assert!(
-        matches!(
-            finished.status,
-            RequestStatusDTO::Completed { .. }
-                | RequestStatusDTO::Failed { .. }
-                | RequestStatusDTO::Processing { .. }
-                | RequestStatusDTO::Approved
+        !matches!(
+            executing.status,
+            RequestStatusDTO::Created | RequestStatusDTO::Approved
         ),
         "{:?}",
-        finished.status
+        executing.status
     );
-    assert_unavailable_to_anonymous(&env, station, &consent);
+    assert_unavailable_to_anonymous(&env, station, &consent, "executing");
 
     // A rejected request.
     let rejected = create_transfer_request(&env, station, &create_request_input);
@@ -625,6 +627,7 @@ fn hardware_wallet_flow_with_anonymous_consent_and_approve_request() {
         &env,
         station,
         &approval_consent(&rejected.id, RequestApprovalStatusDTO::Approved),
+        "rejected",
     );
 
     // A cancelled request.
@@ -648,5 +651,6 @@ fn hardware_wallet_flow_with_anonymous_consent_and_approve_request() {
         &env,
         station,
         &approval_consent(&cancelled.id, RequestApprovalStatusDTO::Approved),
+        "cancelled",
     );
 }

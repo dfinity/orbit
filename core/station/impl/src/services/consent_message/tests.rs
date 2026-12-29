@@ -1588,6 +1588,32 @@ fn describes_open_requests_to_anonymous_callers() {
 }
 
 #[test]
+fn shows_account_names_of_stored_requests_only_to_callers_that_can_read_the_account() {
+    let ctx = setup();
+    let mut account = mock_account();
+    account.id = [1; 16];
+    account.name = "Treasury".to_string();
+    ACCOUNT_REPOSITORY.insert(account.to_key(), account);
+    let request = store_request(&ctx, mock_request().operation);
+    let request_id = Uuid::from_bytes(request.id).hyphenated().to_string();
+    let account_id = Uuid::from_bytes([1; 16]).hyphenated().to_string();
+
+    let controller_ctx = CallContext::new(crate::core::ic_cdk::TEST_CONTROLLER_ID);
+    for (method, arg) in request_calls(&request_id) {
+        let reader =
+            field_texts(&fields_display(&ctx, &controller_ctx, method, arg.clone()).unwrap());
+        assert_eq!(
+            field(&reader, "From account"),
+            format!("Treasury ({account_id})")
+        );
+
+        let anonymous =
+            field_texts(&fields_display(&ctx, &ctx.anonymous_ctx, method, arg).unwrap());
+        assert_eq!(field(&anonymous, "From account"), account_id);
+    }
+}
+
+#[test]
 fn describes_request_cancellation() {
     let ctx = setup();
     let request = store_request(&ctx, mock_request().operation);
