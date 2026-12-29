@@ -5854,6 +5854,16 @@ export interface icrc21_error_info {
  */
 export interface _SERVICE {
   /**
+   * Submits the user approval decision for a request.
+   * 
+   * Same as `submit_request_approval` (same argument, result, authorization and effects), under a
+   * name that fits the method name limit of hardware wallets, which accept at most 20 bytes.
+   */
+  'approve_request' : ActorMethod<
+    [SubmitRequestApprovalInput],
+    SubmitRequestApprovalResult
+  >,
+  /**
    * Cancel a request if the request is in a cancelable state.
    * 
    * Cancelable conditions:
@@ -5986,10 +5996,13 @@ export interface _SERVICE {
   /**
    * Returns a human readable consent message for a call to the station (ICRC-21).
    * 
-   * Supported methods: `create_request`, `submit_request_approval` and `cancel_request`.
+   * Supported methods: `create_request`, `approve_request`, `submit_request_approval` and
+   * `cancel_request`.
    * 
    * Details that are read from the station state, such as the title and the operation of an
-   * existing request, are only returned to callers that are allowed to read them.
+   * existing request, are only returned to callers that are allowed to read them. Signers that
+   * sign with a hardware wallet fetch the consent message with a principal that has read access
+   * to the request, see the station documentation.
    */
   'icrc21_canister_call_consent_message' : ActorMethod<
     [icrc21_consent_message_request],

@@ -265,9 +265,18 @@ export const idlFactory = ({ IDL }) => {
     'Upgrade' : SystemUpgrade,
     'Init' : SystemInit,
   });
-  const CancelRequestInput = IDL.Record({
+  const RequestApprovalStatus = IDL.Variant({
+    'Approved' : IDL.Null,
+    'Rejected' : IDL.Null,
+  });
+  const SubmitRequestApprovalInput = IDL.Record({
     'request_id' : UUID,
+    'decision' : RequestApprovalStatus,
     'reason' : IDL.Opt(IDL.Text),
+  });
+  const RequestCallerPrivileges = IDL.Record({
+    'id' : UUID,
+    'can_approve' : IDL.Bool,
   });
   const TimestampRFC3339 = IDL.Text;
   const RequestStatus = IDL.Variant({
@@ -877,10 +886,6 @@ export const idlFactory = ({ IDL }) => {
     'RestoreExternalCanister' : RestoreExternalCanisterOperation,
     'AddAccount' : AddAccountOperation,
   });
-  const RequestApprovalStatus = IDL.Variant({
-    'Approved' : IDL.Null,
-    'Rejected' : IDL.Null,
-  });
   const RequestApproval = IDL.Record({
     'status' : RequestApprovalStatus,
     'approver_id' : UUID,
@@ -901,10 +906,70 @@ export const idlFactory = ({ IDL }) => {
     'operation' : RequestOperation,
     'approvals' : IDL.Vec(RequestApproval),
   });
+  const EvaluationStatus = IDL.Variant({
+    'Approved' : IDL.Null,
+    'Rejected' : IDL.Null,
+    'Pending' : IDL.Null,
+  });
+  const EvaluationSummaryReason = IDL.Variant({
+    'AllowList' : IDL.Null,
+    'AllowListMetadata' : IDL.Null,
+    'AutoApproved' : IDL.Null,
+    'ApprovalQuorum' : IDL.Null,
+  });
+  const EvaluatedRequestPolicyRule = IDL.Variant({
+    'Not' : RequestPolicyRuleResult,
+    'Quorum' : IDL.Record({
+      'total_possible_approvers' : IDL.Nat64,
+      'min_approved' : IDL.Nat64,
+      'approvers' : IDL.Vec(UUID),
+    }),
+    'AllowListed' : IDL.Null,
+    'QuorumPercentage' : IDL.Record({
+      'total_possible_approvers' : IDL.Nat64,
+      'min_approved' : IDL.Nat64,
+      'approvers' : IDL.Vec(UUID),
+    }),
+    'AutoApproved' : IDL.Null,
+    'AllOf' : IDL.Vec(RequestPolicyRuleResult),
+    'AnyOf' : IDL.Vec(RequestPolicyRuleResult),
+    'AllowListedByMetadata' : IDL.Record({ 'metadata' : AddressBookMetadata }),
+  });
+  RequestPolicyRuleResult.fill(
+    IDL.Record({
+      'status' : EvaluationStatus,
+      'evaluated_rule' : EvaluatedRequestPolicyRule,
+    })
+  );
+  const RequestEvaluationResult = IDL.Record({
+    'request_id' : UUID,
+    'status' : EvaluationStatus,
+    'result_reasons' : IDL.Opt(IDL.Vec(EvaluationSummaryReason)),
+    'policy_results' : IDL.Vec(RequestPolicyRuleResult),
+  });
+  const DisplayUser = IDL.Record({ 'id' : UUID, 'name' : IDL.Text });
+  const RequestAdditionalInfo = IDL.Record({
+    'id' : UUID,
+    'evaluation_result' : IDL.Opt(RequestEvaluationResult),
+    'requester_name' : IDL.Text,
+    'approvers' : IDL.Vec(DisplayUser),
+  });
   const Error = IDL.Record({
     'code' : IDL.Text,
     'message' : IDL.Opt(IDL.Text),
     'details' : IDL.Opt(IDL.Vec(IDL.Tuple(IDL.Text, IDL.Text))),
+  });
+  const SubmitRequestApprovalResult = IDL.Variant({
+    'Ok' : IDL.Record({
+      'privileges' : RequestCallerPrivileges,
+      'request' : Request,
+      'additional_info' : RequestAdditionalInfo,
+    }),
+    'Err' : Error,
+  });
+  const CancelRequestInput = IDL.Record({
+    'request_id' : UUID,
+    'reason' : IDL.Opt(IDL.Text),
   });
   const CancelRequestResult = IDL.Variant({
     'Ok' : IDL.Record({ 'request' : Request }),
@@ -1043,58 +1108,6 @@ export const idlFactory = ({ IDL }) => {
     'tags' : IDL.Opt(IDL.Vec(IDL.Text)),
     'summary' : IDL.Opt(IDL.Text),
     'operation' : RequestOperationInput,
-  });
-  const RequestCallerPrivileges = IDL.Record({
-    'id' : UUID,
-    'can_approve' : IDL.Bool,
-  });
-  const EvaluationStatus = IDL.Variant({
-    'Approved' : IDL.Null,
-    'Rejected' : IDL.Null,
-    'Pending' : IDL.Null,
-  });
-  const EvaluationSummaryReason = IDL.Variant({
-    'AllowList' : IDL.Null,
-    'AllowListMetadata' : IDL.Null,
-    'AutoApproved' : IDL.Null,
-    'ApprovalQuorum' : IDL.Null,
-  });
-  const EvaluatedRequestPolicyRule = IDL.Variant({
-    'Not' : RequestPolicyRuleResult,
-    'Quorum' : IDL.Record({
-      'total_possible_approvers' : IDL.Nat64,
-      'min_approved' : IDL.Nat64,
-      'approvers' : IDL.Vec(UUID),
-    }),
-    'AllowListed' : IDL.Null,
-    'QuorumPercentage' : IDL.Record({
-      'total_possible_approvers' : IDL.Nat64,
-      'min_approved' : IDL.Nat64,
-      'approvers' : IDL.Vec(UUID),
-    }),
-    'AutoApproved' : IDL.Null,
-    'AllOf' : IDL.Vec(RequestPolicyRuleResult),
-    'AnyOf' : IDL.Vec(RequestPolicyRuleResult),
-    'AllowListedByMetadata' : IDL.Record({ 'metadata' : AddressBookMetadata }),
-  });
-  RequestPolicyRuleResult.fill(
-    IDL.Record({
-      'status' : EvaluationStatus,
-      'evaluated_rule' : EvaluatedRequestPolicyRule,
-    })
-  );
-  const RequestEvaluationResult = IDL.Record({
-    'request_id' : UUID,
-    'status' : EvaluationStatus,
-    'result_reasons' : IDL.Opt(IDL.Vec(EvaluationSummaryReason)),
-    'policy_results' : IDL.Vec(RequestPolicyRuleResult),
-  });
-  const DisplayUser = IDL.Record({ 'id' : UUID, 'name' : IDL.Text });
-  const RequestAdditionalInfo = IDL.Record({
-    'id' : UUID,
-    'evaluation_result' : IDL.Opt(RequestEvaluationResult),
-    'requester_name' : IDL.Text,
-    'approvers' : IDL.Vec(DisplayUser),
   });
   const CreateRequestResult = IDL.Variant({
     'Ok' : IDL.Record({
@@ -1764,19 +1777,6 @@ export const idlFactory = ({ IDL }) => {
     'Ok' : IDL.Null,
     'Err' : Error,
   });
-  const SubmitRequestApprovalInput = IDL.Record({
-    'request_id' : UUID,
-    'decision' : RequestApprovalStatus,
-    'reason' : IDL.Opt(IDL.Text),
-  });
-  const SubmitRequestApprovalResult = IDL.Variant({
-    'Ok' : IDL.Record({
-      'privileges' : RequestCallerPrivileges,
-      'request' : Request,
-      'additional_info' : RequestAdditionalInfo,
-    }),
-    'Err' : Error,
-  });
   const DisasterRecovery = IDL.Record({
     'user_group_name' : IDL.Opt(IDL.Text),
     'committee' : DisasterRecoveryCommittee,
@@ -1810,6 +1810,11 @@ export const idlFactory = ({ IDL }) => {
     'Err' : Error,
   });
   return IDL.Service({
+    'approve_request' : IDL.Func(
+        [SubmitRequestApprovalInput],
+        [SubmitRequestApprovalResult],
+        [],
+      ),
     'cancel_request' : IDL.Func(
         [CancelRequestInput],
         [CancelRequestResult],

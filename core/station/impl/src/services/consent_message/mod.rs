@@ -61,15 +61,38 @@ pub const CONSENT_MESSAGE_ARG_DECODING_QUOTA: usize = 4 * MAX_CONSENT_MESSAGE_AR
 pub const CONSENT_MESSAGE_ARG_SKIPPING_QUOTA: usize = 10_000;
 
 const CREATE_REQUEST_METHOD: &str = "create_request";
+const APPROVE_REQUEST_METHOD: &str = "approve_request";
 const SUBMIT_REQUEST_APPROVAL_METHOD: &str = "submit_request_approval";
 const CANCEL_REQUEST_METHOD: &str = "cancel_request";
 
 /// The methods that the station can describe in a consent message.
-pub const CONSENT_MESSAGE_METHODS: [&str; 3] = [
+pub const CONSENT_MESSAGE_METHODS: [&str; 4] = [
     CREATE_REQUEST_METHOD,
+    APPROVE_REQUEST_METHOD,
     SUBMIT_REQUEST_APPROVAL_METHOD,
     CANCEL_REQUEST_METHOD,
 ];
+
+/// The longest method name that the Ledger ICP app accepts.
+pub const HARDWARE_WALLET_MAX_METHOD_NAME_LEN: usize = 20;
+
+/// The methods that users sign with a hardware wallet to create, approve and cancel requests.
+///
+/// `approve_request` is the hardware wallet name of `submit_request_approval`, whose name is too
+/// long for the Ledger ICP app.
+pub const HARDWARE_WALLET_METHODS: [&str; 3] = [
+    CREATE_REQUEST_METHOD,
+    APPROVE_REQUEST_METHOD,
+    CANCEL_REQUEST_METHOD,
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < HARDWARE_WALLET_METHODS.len() {
+        assert!(HARDWARE_WALLET_METHODS[i].len() <= HARDWARE_WALLET_MAX_METHOD_NAME_LEN);
+        i += 1;
+    }
+};
 
 #[derive(Default, Debug)]
 pub struct ConsentMessageService {
@@ -126,7 +149,7 @@ impl ConsentMessageService {
 
         let message = match request.method.as_str() {
             CREATE_REQUEST_METHOD => self.create_request_message(&request.arg, ctx)?,
-            SUBMIT_REQUEST_APPROVAL_METHOD => {
+            APPROVE_REQUEST_METHOD | SUBMIT_REQUEST_APPROVAL_METHOD => {
                 self.submit_request_approval_message(&request.arg, ctx)?
             }
             CANCEL_REQUEST_METHOD => self.cancel_request_message(&request.arg, ctx)?,
@@ -286,7 +309,7 @@ impl ConsentMessageService {
         ) {
             return Err(ConsentMessageError::ConsentMessageUnavailable {
                 reason: format!(
-                    "The caller is not allowed to read the request with id {}, call this method with the identity that signs the call.",
+                    "The details of request {} are only available to principals with read access to it. Fetch this consent message with a principal that can read the request, such as a read-only viewer of the station or the identity that signs the call; anonymous callers cannot read requests.",
                     request_id.hyphenated()
                 ),
             });

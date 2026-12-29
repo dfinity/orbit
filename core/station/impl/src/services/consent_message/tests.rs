@@ -1146,6 +1146,69 @@ fn neutralizes_caller_text_in_titles() {
 }
 
 #[test]
+fn hardware_wallet_methods_fit_the_method_name_limit() {
+    assert_eq!(
+        HARDWARE_WALLET_METHODS,
+        ["create_request", "approve_request", "cancel_request"]
+    );
+    for method in HARDWARE_WALLET_METHODS {
+        assert!(
+            method.len() <= HARDWARE_WALLET_MAX_METHOD_NAME_LEN,
+            "{method}"
+        );
+        assert!(CONSENT_MESSAGE_METHODS.contains(&method), "{method}");
+    }
+    // The original name does not fit, which is why `approve_request` exists.
+    assert!("submit_request_approval".len() > HARDWARE_WALLET_MAX_METHOD_NAME_LEN);
+}
+
+#[test]
+fn describes_approve_request_like_submit_request_approval() {
+    let ctx = setup();
+    let request = store_request(&ctx, mock_request().operation);
+
+    for decision in [
+        RequestApprovalStatusDTO::Approved,
+        RequestApprovalStatusDTO::Rejected,
+    ] {
+        let arg = Encode!(&SubmitRequestApprovalInput {
+            decision,
+            request_id: Uuid::from_bytes(request.id).hyphenated().to_string(),
+            reason: Some("Checked".to_string()),
+        })
+        .unwrap();
+
+        for device_spec in [None, Some(Icrc21DeviceSpec::FieldsDisplay)] {
+            let approve = ctx
+                .service
+                .consent_message(
+                    &consent_request("approve_request", arg.clone(), device_spec.clone()),
+                    &ctx.user_ctx,
+                )
+                .unwrap();
+            let submit = ctx
+                .service
+                .consent_message(
+                    &consent_request("submit_request_approval", arg.clone(), device_spec),
+                    &ctx.user_ctx,
+                )
+                .unwrap();
+            assert_eq!(approve, submit);
+        }
+    }
+
+    let arg = Encode!(&SubmitRequestApprovalInput {
+        decision: RequestApprovalStatusDTO::Approved,
+        request_id: Uuid::from_bytes(request.id).hyphenated().to_string(),
+        reason: None,
+    })
+    .unwrap();
+    let display = fields_display(&ctx, &ctx.user_ctx, "approve_request", arg).unwrap();
+    assert_eq!(display.intent, "Approve request");
+    assert_eq!(field(&field_texts(&display), "Title"), "Pay the auditors");
+}
+
+#[test]
 fn describes_request_approval_with_the_stored_request() {
     let ctx = setup();
     let request = store_request(&ctx, mock_request().operation);
@@ -1408,6 +1471,15 @@ fn does_not_disclose_requests_to_callers_that_cannot_read_them() {
                 .unwrap(),
             ),
             (
+                "approve_request",
+                Encode!(&SubmitRequestApprovalInput {
+                    decision: RequestApprovalStatusDTO::Approved,
+                    request_id: request_id.clone(),
+                    reason: None,
+                })
+                .unwrap(),
+            ),
+            (
                 "cancel_request",
                 Encode!(&CancelRequestInput {
                     request_id: request_id.clone(),
@@ -1423,6 +1495,13 @@ fn does_not_disclose_requests_to_callers_that_cannot_read_them() {
             match result {
                 Err(ConsentMessageError::ConsentMessageUnavailable { reason }) => {
                     assert!(!reason.contains("Pay the auditors"));
+                    // The error tells the signer how to get the message.
+                    assert!(
+                        reason.contains(
+                            "Fetch this consent message with a principal that can read the request"
+                        ),
+                        "{reason}"
+                    );
                 }
                 result => panic!("expected the message to be unavailable, got {result:?}"),
             }

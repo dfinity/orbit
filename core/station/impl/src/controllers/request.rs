@@ -51,6 +51,15 @@ async fn submit_request_approval(
     CONTROLLER.submit_request_approval(input).await
 }
 
+/// Same as `submit_request_approval`, under a name that fits the method name limit of hardware
+/// wallets (e.g. the Ledger ICP app accepts method names of at most 20 bytes).
+#[update(name = "approve_request")]
+async fn approve_request(
+    input: SubmitRequestApprovalInput,
+) -> ApiResult<SubmitRequestApprovalResponse> {
+    CONTROLLER.submit_request_approval(input).await
+}
+
 #[update(name = "create_request")]
 async fn create_request(input: CreateRequestInput) -> ApiResult<CreateRequestResponse> {
     CONTROLLER.create_request(input, arg_data_raw_size()).await

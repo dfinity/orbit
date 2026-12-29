@@ -3589,6 +3589,11 @@ service : (opt SystemInstall) -> {
   get_next_approvable_request : (input : GetNextApprovableRequestInput) -> (GetNextApprovableRequestResult) query;
   // Submits the user approval decision for a request.
   submit_request_approval : (input : SubmitRequestApprovalInput) -> (SubmitRequestApprovalResult);
+  // Submits the user approval decision for a request.
+  //
+  // Same as `submit_request_approval` (same argument, result, authorization and effects), under a
+  // name that fits the method name limit of hardware wallets, which accept at most 20 bytes.
+  approve_request : (input : SubmitRequestApprovalInput) -> (SubmitRequestApprovalResult);
   // Get the user associated with the user id provided.
   get_user : (input : GetUserInput) -> (GetUserResult) query;
   // List all users of the station.
@@ -3625,10 +3630,13 @@ service : (opt SystemInstall) -> {
   list_named_rules : (input : ListNamedRulesInput) -> (ListNamedRulesResult) query;
   // Returns a human readable consent message for a call to the station (ICRC-21).
   //
-  // Supported methods: `create_request`, `submit_request_approval` and `cancel_request`.
+  // Supported methods: `create_request`, `approve_request`, `submit_request_approval` and
+  // `cancel_request`.
   //
   // Details that are read from the station state, such as the title and the operation of an
-  // existing request, are only returned to callers that are allowed to read them.
+  // existing request, are only returned to callers that are allowed to read them. Signers that
+  // sign with a hardware wallet fetch the consent message with a principal that has read access
+  // to the request, see the station documentation.
   icrc21_canister_call_consent_message : (icrc21_consent_message_request) -> (icrc21_consent_message_response);
   // Returns the list of standards that the station implements (ICRC-10).
   icrc10_supported_standards : () -> (vec icrc10_supported_standard) query;
