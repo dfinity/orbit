@@ -19,6 +19,7 @@ export const sidebar = [
       'users/wallet-management',
       'users/permissions-policies',
       'users/requests',
+      'users/hardware-wallets',
       'users/external-canisters',
       'users/upgrades',
       'users/glossary',
